@@ -6,7 +6,7 @@
 #   而 llm-decode-kernels 锁的是 torch 2.4.1 + triton 3.0.0。
 #   混装会把那边已经实测过的环境毁掉，且当时的数据无法复现。
 #
-# 本仓库自己要装的只有测试依赖；引擎按 README 的方式单独装：
+# 本仓库自己要装的只有测试 + 出图依赖；引擎按 README 的方式单独装：
 #   uv venv ~/.venvs/serving --python 3.12
 #   source ~/.venvs/serving/bin/activate
 #   uv pip install "sglang[all]"      # 或 pip install vllm
@@ -15,5 +15,8 @@
 
 pytest==8.3.3
 
-# 说明：客户端用标准库 urllib 实现（见 serving/client.py），不引入 requests/openai，
-# 少一个版本变量；出图与统计在 P2 再按需引入 pandas/matplotlib。
+# 出图（make plots）。没装也能跑测试：test_plot.py 会 importorskip 跳过。
+# 只用 matplotlib，不引入 pandas —— CSV 解析走 common/io.py，少一个版本变量。
+matplotlib==3.9.2
+
+# 说明：客户端用标准库 urllib 实现（见 serving/client.py），不引入 requests/openai。

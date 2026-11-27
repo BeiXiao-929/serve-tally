@@ -23,6 +23,8 @@ Thumbs.db
 
 # ---------- 结果中间文件（只提交 results/*.csv 与 results/*.png）----------
 results/*.tmp
+# FILL_REPORT.md 是 make fill 的产物：提交它会让「这份报告对应哪次数据」需要人工维护
+results/FILL_REPORT.md
 results/*.json
 results/**/*.tmp
 

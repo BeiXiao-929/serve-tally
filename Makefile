@@ -17,7 +17,7 @@ CACHE   := on
 GRAPH   := on
 endif
 
-.PHONY: help env probe budget serve smoke load matrix test lint-eol p0 clean
+.PHONY: help env probe budget serve smoke load matrix plots fill report test lint-eol p0 clean
 
 help:
 	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本）"
@@ -28,6 +28,8 @@ help:
 	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
 	@echo "make load      并发阶梯压测（CONC=1,2,4,8）：延迟分位/吞吐/goodput/聚合带宽"
 	@echo "make matrix    prompt × batch 矩阵（PROMPTS/BATCHES 可覆盖），超预算的格子写原因"
+	@echo "make plots     从 results/*.csv 出 4 张图（无数据也不崩）"
+	@echo "make fill      把 README 的 AUTO 表从 CSV 重新生成（没数据就保持「尚未实测」）"
 	@echo "make test      纯 CPU 自检（不需要 GPU / 不需要装引擎）"
 	@echo "make p0        lint + env + probe + budget + test（P0 一把过）"
 
@@ -60,6 +62,16 @@ matrix:
 		--base-url http://127.0.0.1:$(PORT) \
 		--cache $(CACHE) --graph $(GRAPH) \
 		--prompts $(PROMPTS) --batches $(BATCHES)
+
+plots:
+	$(PY) -m benchmarks.plot
+
+fill:
+	$(PY) -m tools.fill_tables
+
+report: fill plots
+	@echo ""
+	@echo "README 表格与图已刷新（报告：results/FILL_REPORT.md）"
 
 test:
 	$(PY) -m pytest -q

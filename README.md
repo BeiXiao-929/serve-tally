@@ -37,11 +37,18 @@
 可容纳 token：47,579（硬上限） → 乘安全系数 0.75 后规划 35,684
 ```
 
-| prompt | out | 每序列 tokens | 允许的 batch 上限 | batch 阶梯 |
+<!-- AUTO:budget -->
+| prompt | out | 每序列 tokens | batch 上限 | batch 阶梯 |
 |---|---|---|---|---|
-| 128 | 128 | 256 | 32 | 1/2/4/8/16/32 |
-| 512 | 128 | 640 | 32 | 1/2/4/8/16/32 |
+| 128 | 128 | 256 | **32** | 1/2/4/8/16/32 |
+| 512 | 128 | 640 | **32** | 1/2/4/8/16/32 |
 | 2048 | 128 | 2176 | **16** | 1/2/4/8/16 |
+
+> 由 `make budget` 算出：每 token 112.0 KiB，预算 5.082 GiB ⇒ 硬上限 47579 token，规划 35684（安全系数 0.75）。
+<!-- /AUTO:budget -->
+
+> 这张表**不是手写的**：`make fill` 会从 `common/kv_budget.py` 重新算并整块替换。
+> 上一轮在 kernel 仓库查出「文档数字与 CSV 对不上」，根因就是表靠手敲、跑完没人回去改。
 
 > 2048 那行只到 16，是**显存**决定的，不是实验设计决定的。把这张表写进 README，
 > 比事后说「OOM 了」有用：它同时解释了「为什么 batch 只扫到 16」，也是 P2 矩阵的合法性依据。
@@ -178,6 +185,37 @@ prompt\batch        1        4       16
 结果落在 `results/matrix_*.csv`（一格一行）与 `results/matrixcell_*.csv`（逐请求），
 列与 `loadsum` 同源——统计口径全仓库只有一套。
 
+### 实测数据（`make fill` 自动回填，别手改）
+
+P1：并发阶梯（一张表看「吞吐涨得比延迟快多少」）
+
+<!-- AUTO:load -->
+尚未实测（先 `make load`，再 `make fill`）
+<!-- /AUTO:load -->
+
+P2：prompt × batch 网格
+
+<!-- AUTO:matrix -->
+尚未实测（先 `make matrix`，再 `make fill`）
+<!-- /AUTO:matrix -->
+
+> 这两块由 `tools/fill_tables.py` 从 `results/*.csv` **整块替换**：没有数据就保持「尚未实测」，
+> 并把缺什么写进 `results/FILL_REPORT.md`。空着比编一个数字诚实，而手写表迟早会与 CSV 分叉。
+
+### 图与表都是生成的
+
+```bash
+make plots    # results/fig_{load,matrix,bw,ttft,overview}.png
+make fill     # 把上面两个 AUTO 块从 CSV 重新生成
+make report   # 两个一起跑，并打印 FILL_REPORT
+```
+
+三点说明：
+
+1. **图内文字用英文**——matplotlib 默认字体没有中文字形，写中文会渲染成方框。
+2. **没有数据也能跑**：图会画成 `no data: run make load`，而不是报错退出。所以 P0 阶段就能验证这条链路。
+3. **不手改 PNG**：每张图都能从 `results/*.csv` 重画，图脚注会写明数据来源文件名。
+
 ---
 
 ## P0 的两道门（过不了就别进 P2）
@@ -235,6 +273,7 @@ serving-profiler/
 │   ├── io.py           # CSV 落盘，__FILL__ 不猜（与两个姊妹仓库同一套约定）
 │   ├── kv_budget.py    # KV 显存预算 + 实验矩阵（本仓库的「先算」）
 │   ├── stats.py        # 分位数 / goodput / 聚合有效带宽（纯函数，可单测）
+│   ├── series.py       # 读 CSV → 画图用的数字序列（不依赖 matplotlib）
 │   └── workload.py     # prompt 构造（smoke 与 loadgen 共用，nonce 放开头）
 ├── serving/
 │   ├── launch.py       # 按预算拼启动命令（dry-run 优先）
@@ -244,13 +283,16 @@ serving-profiler/
 │   ├── loadgen.py      # 并发阶梯压测（P1 主工具）
 │   ├── matrix.py       # prompt × batch 矩阵（P2 主工具），空格子写原因
 │   ├── runner.py       # 跑一个并发级 + 失败分类（loadgen 与 matrix 共用）
+│   ├── plot.py         # 出图，缺数据画「no data」
 │   ├── conftest.py     # 假 SSE 服务：端到端自检不用 GPU、不用装引擎
-│   └── test_*.py       # 统计口径 / schema / 端到端
+│   └── test_*.py       # 统计口径 / schema / 端到端 / 数据准备
 ├── tools/
 │   ├── probe_smi.py    # 门 A：逐字段探测 nvidia-smi 能力
+│   ├── fill_tables.py  # 回填 README 的 AUTO 块（表只在一处生成）
 │   └── lint_eol.py     # 行尾门禁（CRLF 会让 make 直接报错）
 ├── docs/p0-checklist.md
-└── results/            # 只提交 CSV；没测的写 __FILL__ 并写明原因
+└── results/            # 只提交 CSV 与 PNG；没测的写 __FILL__ 并写明原因
+```
 ```
 
 依赖方向单向：`serving / benchmarks → common`；`common` 不 import 任何引擎。
