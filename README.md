@@ -1,10 +1,10 @@
-# serving-profiler
+# ServeTally 服务统计：在线服务并发与瓶颈迁移
 
 **在单张 8 GB 显卡上，把「prefill 和 decode 各被什么卡住、batch 变大时瓶颈怎么迁移」从感觉变成数据。**
 
 姊妹仓库：
-[kernel 级](https://github.com/BeiXiao-929/llm-decode-kernels)（单算子为什么快）·
-[训练侧账本](https://github.com/BeiXiao-929/dist-mfu-profiler)（显存/通信/MFU 怎么算准）。
+[kernel 级](https://github.com/BeiXiao-929/decode-tally)（单算子为什么快）·
+[训练侧账本](https://github.com/BeiXiao-929/train-tally)（显存/通信/MFU 怎么算准）。
 这一个补的是**系统级**：一个真跑起来的服务，一组并发，一条瓶颈曲线。
 
 > **当前状态：P0（骨架 + 可复现的测量工具）。还没有跑过服务，所以本文没有吞吐数字。**
@@ -312,7 +312,7 @@ L2 只用来佐证——若 L3 算出「带宽 45%」而 `utilization.memory` �
 ## 目录
 
 ```
-serving-profiler/
+serve-tally/
 ├── common/
 │   ├── env.py          # 环境指纹（卡型/带宽/ridge/引擎版本），未知卡返回 None 不猜
 │   ├── io.py           # CSV 落盘，__FILL__ 不猜（与两个姊妹仓库同一套约定）

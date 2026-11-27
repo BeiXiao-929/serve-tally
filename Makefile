@@ -1,5 +1,5 @@
 # 注意：本文件的命令行用 Tab 缩进（Makefile 要求），Windows 编辑器别自动转成空格。
-# serving-profiler —— P0 阶段只有「算清楚、测得到、能复现」三件事
+# serve-tally —— P0 阶段只有「算清楚、测得到、能复现」三件事
 PY      ?= python
 MODEL   ?= Qwen3-0.6B
 PORT    ?= 30000
