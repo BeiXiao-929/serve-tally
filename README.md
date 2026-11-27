@@ -14,7 +14,7 @@
 |---|---|---|
 | P0 | 仓库骨架、环境指纹、KV 预算、smi 能力探测、单请求冒烟工具 | ✅ 可跑（本机已验证算得对） |
 | P1 | 给调度器插桩，单请求 vs 连续批处理；**同一硬件上「基线 / 生产」两套配置各跑一遍** | ⬜ 待做 |
-| P2 | prompt × batch 矩阵，验证瓶颈迁移的预测 | ⬜ 待做 |
+| P2 | prompt × batch 矩阵，验证瓶颈迁移的预测（工具已就绪：`make matrix`） | 🟡 待实测 |
 | P3 | 分析写作 + 与两个姊妹仓库对账 | ⬜ 待做 |
 
 ---
@@ -69,6 +69,7 @@ make smoke                    # 另一个终端：单请求 TTFT/TPOT vs 预测�
 make load CONC=1             # 并发压测的第一个点（确认链路通）
 make serve RUN=1 PROD=1       # 生产配置：cache + CUDA Graph 都开
 make load CONC=1,2,4,8 PROD=1 # 生产配置下的并发曲线（P1 的主数据）
+make matrix PROD=1            # prompt × batch 矩阵，出「饱和点」（P2 的主数据）
 ```
 
 `make serve` 打印的命令是**算出来的**，不是抄的：
@@ -137,6 +138,46 @@ make load CONC=1,4,8 PROD=1   # 生产配置下的同一条曲线
 > 压测器自带端到端自检：`benchmarks/test_loadgen_e2e.py` 起一个假 SSE 服务，
 > 把线程池、SSE 解析、分位统计、CSV 落盘整条链路跑通——不需要 GPU，也不需要装引擎。
 
+### 矩阵：`matrix` 与「没有空缺」的表格
+
+`load` 是一维（并发阶梯），`matrix` 是二维（prompt × batch）。它按 KV 预算表遍历，
+**装不下的格子不跳过，而是写清原因**——一张有缺口的表等于没有表。
+
+```bash
+make matrix                              # 默认 128,512,2048 × 1,2,4,8,16,32
+make matrix PROMPTS=128,2048 BATCHES=1,4,8 PROD=1
+```
+
+一格一行的状态只有五种：
+
+| status | 含义 | 后续处理 |
+|---|---|---|
+| `ok` | 正常出数 | 进曲线 |
+| `oom` | 显存不够（服务端 OOM） | **同一 prompt 更大的 batch 直接跳过**（记 `skipped_after_oom`），不重复踩 |
+| `rejected` | 服务端拒绝（超 `max-num-seqs` / 上下文超限） | 换参数能救，但本格保留证据 |
+| `skipped_budget` | 预算表就算不下，压根没试 | 记 `need > cap`，不是漏跑 |
+| `conn` | 连不上 | **整轮立刻中止**：服务已挂，继续跑只会产出假数据 |
+
+输出（**格式示意**，数字来自假服务的自检，不代表真机性能）：
+
+```
+prompt\batch        1        4       16
+----------------------------------------
+         128    241.5    683.5   1402.1
+        2048    265.9   1359.4      OOM
+
+单位：tok/s。BUD=超预算没测，OOM=显存不够，SKP=同一 prompt 更小 batch 已 OOM，REJ=服务端拒绝
+饱和点（B_eff 相对上一个 ok 格子涨不到 5% 的第一个 batch）：
+  p=128   吞吐峰值在 b=16（1402.1 tok/s），带宽饱和点 ≈ b=16
+```
+
+**「饱和点」这一行就是 P2 的结论雏形**：它把「瓶颈什么时候换人」从一段形容词
+变成了一个 batch 数字。真跑之后，这个数字与 `kv_budget` 预测的拐点（≈43）差多少、
+为什么差，就是 README 要写的主体。
+
+结果落在 `results/matrix_*.csv`（一格一行）与 `results/matrixcell_*.csv`（逐请求），
+列与 `loadsum` 同源——统计口径全仓库只有一套。
+
 ---
 
 ## P0 的两道门（过不了就别进 P2）
@@ -201,7 +242,10 @@ serving-profiler/
 ├── benchmarks/
 │   ├── smoke.py        # 门 B：单请求 TPOT vs 物理下界
 │   ├── loadgen.py      # 并发阶梯压测（P1 主工具）
-│   └── test_*.py       # 含一个假 SSE 服务的端到端自检（无需真引擎）
+│   ├── matrix.py       # prompt × batch 矩阵（P2 主工具），空格子写原因
+│   ├── runner.py       # 跑一个并发级 + 失败分类（loadgen 与 matrix 共用）
+│   ├── conftest.py     # 假 SSE 服务：端到端自检不用 GPU、不用装引擎
+│   └── test_*.py       # 统计口径 / schema / 端到端
 ├── tools/
 │   ├── probe_smi.py    # 门 A：逐字段探测 nvidia-smi 能力
 │   └── lint_eol.py     # 行尾门禁（CRLF 会让 make 直接报错）

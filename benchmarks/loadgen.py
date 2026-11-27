@@ -15,7 +15,7 @@ P1 要的证据就是 `--concurrency 1,2,4,8` 跑出一条曲线：**吞吐涨�
   再看更高并发下 TTFT 的放大倍数——这个倍数就是排队成本，不另造指标。
 - **goodput** 需要 SLO：默认 `TTFT ≤ 1000 ms 且 TPOT ≤ 50 ms`，
   两个条件同时满足才算「可用」。阈值可以按岗位 JD 改，但要写进结果。
-- **聚合有效带宽** 见 `common/stats.effective_bw_gbps`：带宽受限时它应跨 batch 稳定。
+- **聚合有效带宽** 见 `common/stats.effective_bw_gbps`：看形状（上升 → 平台 → 掉头），不看单点。
 
 输出两份 CSV
 -------------
@@ -26,49 +26,13 @@ from __future__ import annotations
 
 import argparse
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 
+from benchmarks.runner import dominant_status, first_error, run_level
 from common import env as envmod
 from common import io, kv_budget, stats
 from common.workload import make_prompt
 from serving.client import stream_chat, wait_ready
-
-
-def run_level(base_url: str, model: str, concurrency: int, total: int,
-              prompt_tokens: int, out_len: int, tag: str) -> List[Dict[str, object]]:
-    """跑一个并发级：线程池保持 concurrency 个在飞，共 total 个请求。"""
-    rows: List[Dict[str, object]] = []
-    lock_rows: List[Dict[str, object]] = rows  # 同一列表，GIL 下 append 是安全的
-
-    def one(idx: int) -> None:
-        prompt = make_prompt(prompt_tokens, nonce=f"{tag}-c{concurrency}-r{idx}")
-        row: Dict[str, object] = {"concurrency": concurrency, "idx": idx,
-                                  "ok": True, "err": ""}
-        try:
-            m = stream_chat(base_url, model, prompt, out_len)
-            row.update({
-                "n_tokens": m["n_tokens"],
-                "ttft_ms": m["ttft_ms"],
-                "tpot_ms": m["tpot_ms"],
-                # e2e = 发出请求到最后一个 token（含排队 + prefill + decode）
-                "e2e_ms": m.get("wall_ms", io.FILL),
-            })
-        except Exception as exc:                      # 单请求失败不许打断整轮
-            row.update({"ok": False, "err": f"{type(exc).__name__}: {exc}"[:120],
-                        "n_tokens": 0, "ttft_ms": io.FILL,
-                        "tpot_ms": io.FILL, "e2e_ms": io.FILL})
-        lock_rows.append(row)
-
-    t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        for i in range(total):
-            pool.submit(one, i)
-    wall = time.perf_counter() - t0
-    # 把 wall 挂在第一行上，供 aggregate 用（不新增一层返回值）
-    if rows:
-        rows[0]["wall_s"] = round(wall, 3)
-    return rows
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -138,13 +102,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                             make_prompt(args.prompt_len, nonce=f"warm-{c}-{w}"), 8)
             except Exception:
                 pass                                  # 预热失败不影响正式测量
-        rows = run_level(args.base_url, args.model, c, args.requests,
-                         args.prompt_len, args.out_len, tag)
-        wall = float(rows[0].get("wall_s") or 0.0) if rows else 0.0
+        rows, wall = run_level(args.base_url, args.model, c, args.requests,
+                               args.prompt_len, args.out_len, tag)
         agg = stats.aggregate(rows, wall, c, w_gib, ctx_tokens, kv_kib,
                               args.slo_ttft, args.slo_tpot)
         agg.update({"config": cfg, "prompt_tokens_approx": args.prompt_len,
-                    "out_len": args.out_len, "model": args.model})
+                    "out_len": args.out_len, "model": args.model,
+                    "status": dominant_status(rows),
+                    "note": first_error(rows)})
         summary.append(agg)
         all_rows.extend(rows)
         print(f"  c={c:<3} ok={agg['ok']}/{agg['requests']}  "
@@ -154,7 +119,7 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"B_eff={agg['eff_bw_gbps']} GB/s")
         bw = info.get("peak_bw_gbps")
         if bw and isinstance(agg["eff_bw_gbps"], (int, float)) and agg["eff_bw_gbps"] > bw * 1.05:
-            agg["note"] = "eff_bw>peak"
+            agg["note"] = (f"{agg['note']}; " if agg.get("note") else "") + "eff_bw>peak"
             print(f"       [WARN] B_eff 超过峰值 {bw} GB/s —— 这个数不可信，先自查："
                   f"out_len 是否真达到、权重 GiB 是否填错、服务是不是在跑假实现")
 
