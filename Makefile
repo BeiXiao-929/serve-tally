@@ -4,6 +4,7 @@ PY      ?= python
 MODEL   ?= Qwen3-0.6B
 PORT    ?= 30000
 KEY     ?= qwen3-0.6b
+CONC    ?= 1,2,4,8
 CACHE   ?= off
 GRAPH   ?= off
 
@@ -14,7 +15,7 @@ CACHE   := on
 GRAPH   := on
 endif
 
-.PHONY: help env probe budget serve smoke test lint-eol p0 clean
+.PHONY: help env probe budget serve smoke load test lint-eol p0 clean
 
 help:
 	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本）"
@@ -23,6 +24,7 @@ help:
 	@echo "make serve     按预算启动服务（dry-run 打印命令；RUN=1 才真启动）"
 	@echo "               基线 PROD=0（cache/graph 关）；生产 PROD=1（都开）"
 	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
+	@echo "make load      并发阶梯压测（CONC=1,2,4,8）：延迟分位/吞吐/goodput/聚合带宽"
 	@echo "make test      纯 CPU 自检（不需要 GPU / 不需要装引擎）"
 	@echo "make p0        lint + env + probe + budget + test（P0 一把过）"
 
@@ -44,6 +46,11 @@ smoke:
 	$(PY) -m benchmarks.smoke --model $(MODEL) --model-key $(KEY) \
 		--base-url http://127.0.0.1:$(PORT) \
 		--cache $(CACHE) --graph $(GRAPH)
+
+load:
+	$(PY) -m benchmarks.loadgen --model $(MODEL) --model-key $(KEY) \
+		--base-url http://127.0.0.1:$(PORT) \
+		--cache $(CACHE) --graph $(GRAPH) --concurrency $(CONC)
 
 test:
 	$(PY) -m pytest -q

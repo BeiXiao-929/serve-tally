@@ -99,3 +99,24 @@ def stream_chat(base_url: str, model: str, prompt: str, max_tokens: int = 64,
     out = summarize(stamps)
     out["wall_ms"] = round(stamps[-1], 3) if stamps else FILL
     return out
+
+
+def wait_ready(base_url: str, timeout_s: float = 60.0,
+               interval_s: float = 0.5) -> bool:
+    """轮询 `/v1/models` 直到服务可用。
+
+    为什么需要它：`make serve` 返回不代表能接请求（引擎要加载权重、profiling、
+    捕获 CUDA Graph，几秒到几十秒）。少了这一步，紧跟着的压测会撞「连接被拒绝」，
+    而这个报错看起来像压测工具坏了——排查方向会被带偏。
+    """
+    url = base_url.rstrip("/") + "/v1/models"
+    deadline = time.time() + max(0.0, timeout_s)
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                if 200 <= getattr(resp, "status", 0) < 300:
+                    return True
+        except Exception:
+            pass
+        time.sleep(interval_s)
+    return False

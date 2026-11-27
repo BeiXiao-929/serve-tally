@@ -84,6 +84,19 @@ make smoke
 
 **这一份 `results/smoke_*.csv` 就是「服务在快路径上」的唯一证据**，务必提交。
 
+## 5.5 确认压测链路（可选，2 分钟）
+
+```bash
+make load CONC=1
+```
+
+**过**：出现一行 summary，`ok=16/16`，`err=0`，`config=cache=off,graph=off`，
+`results/load_*.csv` 与 `results/loadsum_*.csv` 都在。
+
+这一步不产出结论，只确认线程池、SSE 解析、统计、落盘整条链路在**真服务**上没问题
+（逻辑部分已经有 `benchmarks/test_loadgen_e2e.py` 用假服务测过）。
+真正的并发曲线在 P1 跑，那时用 `make load CONC=1,2,4,8 PROD=1`。
+
 ## 6. 收尾：把 P0 的结论写回 README
 
 - 状态表里 `P0` 打勾；

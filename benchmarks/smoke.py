@@ -23,21 +23,10 @@ from typing import Dict, List, Optional
 
 from common import env as envmod
 from common import io, kv_budget
-from serving.client import stream_chat
+from common.workload import make_prompt          # 与 loadgen 共用同一套 prompt 构造
+from serving.client import stream_chat, wait_ready
 
 GIB = 1024 ** 3
-
-
-def make_prompt(approx_tokens: int, nonce: str = "") -> str:
-    """用英文重复短语近似 prompt 长度。
-
-    `nonce` 放在**开头**，不是结尾：前缀缓存（radix / prefix caching）是按前缀做哈希的，
-    把 nonce 追加在尾部仍然会命中缓存，TTFT 会变成「缓存命中后的时间」，
-    与没开缓存的那一轮根本不可比。
-    """
-    unit = "The quick brown fox jumps over the lazy dog while counting tokens. "
-    body = unit * max(1, approx_tokens // 12)
-    return f"[{nonce}] {body}" if nonce else body
 
 
 def predicted_floor_ms(weight_gib: float, ctx: int, kv_kib_per_token: float,
@@ -61,6 +50,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="服务端前缀缓存状态（只用于记录，客户端无法探测）")
     ap.add_argument("--graph", choices=["on", "off"], default="off",
                     help="服务端 CUDA Graph 状态（只用于记录）")
+    ap.add_argument("--wait", type=float, default=0.0,
+                    help="等服务的秒数（0=不等）；刚 make serve 起来时建议给 60")
     ap.add_argument("--gpu-mem", type=float, default=8.0)
     ap.add_argument("--util", type=float, default=0.85)
     ap.add_argument("--overhead", type=float, default=0.6)
@@ -81,6 +72,14 @@ def main(argv: Optional[List[str]] = None) -> int:
           f"  warmup={args.warmup}")
     print("      以上是**本地记录值**，客户端探不到服务端真实配置——"
           "必须与启动服务时的 CACHE/GRAPH 一致，否则这份 CSV 会骗人。")
+
+    if args.wait > 0:
+        print(f"[wait] 最多等 {args.wait:.0f}s 服务就绪 …", end="", flush=True)
+        if not wait_ready(args.base_url, timeout_s=args.wait):
+            print(f"\n[ERROR] 服务没就绪：{args.base_url}/v1/models\n"
+                  f"        先 make serve（另一个终端），或把 --wait 调大", flush=True)
+            return 1
+        print(" ok")
 
     # 预热：不记录。CUDA Graph 的第一张图是捕获出来的，Triton kernel 要编译，
     # 把这一段的耗时算进去会把 TTFT 抬高一倍以上，且每轮都不一样。

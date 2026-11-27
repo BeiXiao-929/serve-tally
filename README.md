@@ -66,8 +66,9 @@ make p0                       # lint + 30 个纯 CPU 测试 + env + probe + budg
 make serve RUN=1              # 基线：cache/graph 都关（不带 RUN 只打印命令）
 make smoke                    # 另一个终端：单请求 TTFT/TPOT vs 预测下界
 
+make load CONC=1             # 并发压测的第一个点（确认链路通）
 make serve RUN=1 PROD=1       # 生产配置：cache + CUDA Graph 都开
-make smoke PROD=1             # 必须在同一套配置下测，否则 TPOT 不可比
+make load CONC=1,2,4,8 PROD=1 # 生产配置下的并发曲线（P1 的主数据）
 ```
 
 `make serve` 打印的命令是**算出来的**，不是抄的：
@@ -97,6 +98,44 @@ make smoke PROD=1             # 必须在同一套配置下测，否则 TPOT 不
    `make_prompt()` 已把 nonce 放在最前面。手工压测踩同一个坑，TTFT 会变成「缓存命中后的时间」。
 3. **预热不算结果。** CUDA Graph 的第一张图是捕获出来的、Triton kernel 要编译，
    `--warmup 1`（默认）就是为这两件事留的，否则 TTFT 被抬高，而且每轮抬高的幅度还不一样。
+
+### 并发压测：`loadgen` 与结果 schema
+
+`smoke` 只回答「服务在不在快路径上」；`loadgen` 回答 P1 的问题——
+**同一份负载，并发从 1 加到 N，吞吐涨得比延迟快多少**。
+
+```bash
+make load                     # 默认 CONC=1,2,4,8，每级 16 个请求
+make load CONC=1,4,8 PROD=1   # 生产配置下的同一条曲线
+```
+
+两份 CSV：
+
+| 文件 | 粒度 | 干什么用 |
+|---|---|---|
+| `results/load_*.csv` | 逐请求 | 查尾延迟、查失败原因（`err` 列） |
+| `results/loadsum_*.csv` | 每个并发级一行 | **就是 P1 要画的那条曲线** |
+
+`loadsum` 的列就是本仓库的结果契约（改它 = 改全仓库）：
+
+| 列 | 含义 |
+|---|---|
+| `concurrency` / `requests` / `ok` / `err` | 并发级、总量、成功、失败 |
+| `ttft_p50/p90/p99_ms` | 首 token 延迟分位（**含排队**） |
+| `tpot_p50/p90/p99_ms` | 每 token 间隔分位（decode 阶段） |
+| `e2e_p50/p90/p99_ms` | 端到端：排队 + prefill + decode |
+| `tok_s` / `goodput_rps` | 吞吐；以及**通过 SLO 的请求数/秒** |
+| `eff_bw_gbps` | 聚合有效带宽 = tok/s × (权重/B + ctx·KV) |
+| `config` | `cache=?,graph=?`——基线与生产两套不许混统计 |
+
+三条口径写死在代码里：
+
+1. **TTFT 含排队**。不另造「纯 prefill 时间」：用 `c=1` 那行当基线，看高并发下的放大倍数，这个倍数就是排队成本。
+2. **goodput 必须先有 SLO**。默认 `TTFT ≤ 1000 ms 且 TPOT ≤ 50 ms`，阈值写进 CSV——没有阈值的 goodput 没有意义。
+3. **`eff_bw` 看形状，不看单点**：还没榨干带宽时随 batch 上升，饱和后走平，掉头说明瓶颈换人了（算力 / 调度空转 / KV 碎片）。
+
+> 压测器自带端到端自检：`benchmarks/test_loadgen_e2e.py` 起一个假 SSE 服务，
+> 把线程池、SSE 解析、分位统计、CSV 落盘整条链路跑通——不需要 GPU，也不需要装引擎。
 
 ---
 
@@ -153,12 +192,16 @@ serving-profiler/
 ├── common/
 │   ├── env.py          # 环境指纹（卡型/带宽/ridge/引擎版本），未知卡返回 None 不猜
 │   ├── io.py           # CSV 落盘，__FILL__ 不猜（与两个姊妹仓库同一套约定）
-│   └── kv_budget.py    # KV 显存预算 + 实验矩阵（本仓库的「先算」）
+│   ├── kv_budget.py    # KV 显存预算 + 实验矩阵（本仓库的「先算」）
+│   ├── stats.py        # 分位数 / goodput / 聚合有效带宽（纯函数，可单测）
+│   └── workload.py     # prompt 构造（smoke 与 loadgen 共用，nonce 放开头）
 ├── serving/
 │   ├── launch.py       # 按预算拼启动命令（dry-run 优先）
-│   └── client.py       # OpenAI 兼容流式客户端（纯标准库），TTFT/TPOT 统计
+│   └── client.py       # OpenAI 兼容流式客户端 + wait_ready（纯标准库）
 ├── benchmarks/
-│   └── smoke.py        # 门 B：单请求 TPOT vs 物理下界
+│   ├── smoke.py        # 门 B：单请求 TPOT vs 物理下界
+│   ├── loadgen.py      # 并发阶梯压测（P1 主工具）
+│   └── test_*.py       # 含一个假 SSE 服务的端到端自检（无需真引擎）
 ├── tools/
 │   ├── probe_smi.py    # 门 A：逐字段探测 nvidia-smi 能力
 │   └── lint_eol.py     # 行尾门禁（CRLF 会让 make 直接报错）
