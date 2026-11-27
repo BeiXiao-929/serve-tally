@@ -1,0 +1,50 @@
+# 注意：本文件的命令行用 Tab 缩进（Makefile 要求），Windows 编辑器别自动转成空格。
+# serving-profiler —— P0 阶段只有「算清楚、测得到、能复现」三件事
+PY      ?= python
+MODEL   ?= Qwen3-0.6B
+PORT    ?= 30000
+KEY     ?= qwen3-0.6b
+
+.PHONY: help env probe budget serve smoke test lint-eol p0 clean
+
+help:
+	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本）"
+	@echo "make probe     探测 nvidia-smi 哪些字段可用（决定 L2 还是只走 L3）"
+	@echo "make budget    KV 显存预算 + 实验矩阵（先算再跑）"
+	@echo "make serve     按预算启动服务（dry-run 打印命令；RUN=1 才真启动）"
+	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
+	@echo "make test      纯 CPU 自检（不需要 GPU / 不需要装引擎）"
+	@echo "make p0        lint + env + probe + budget + test（P0 一把过）"
+
+env:
+	$(PY) -m common.env $(if $(SAVE),--save,)
+
+probe:
+	$(PY) -m tools.probe_smi
+
+budget:
+	$(PY) -m common.kv_budget --model $(KEY)
+
+serve:
+	$(PY) -m serving.launch --model-name $(MODEL) --model-key $(KEY) --port $(PORT) \
+		$(if $(RUN),--run,)
+
+smoke:
+	$(PY) -m benchmarks.smoke --model $(MODEL) --model-key $(KEY) \
+		--base-url http://127.0.0.1:$(PORT)
+
+test:
+	$(PY) -m pytest -q
+
+lint-eol:
+	$(PY) -m tools.lint_eol
+
+p0: lint-eol test
+	$(PY) -m common.env --save
+	$(PY) -m tools.probe_smi
+	$(PY) -m common.kv_budget
+	@echo "\nP0 自检完成。接下来：make serve（另一个终端）→ make smoke"
+
+clean:
+	rm -rf .pytest_cache
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

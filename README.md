@@ -1,0 +1,169 @@
+# serving-profiler
+
+**在单张 8 GB 显卡上，把「prefill 和 decode 各被什么卡住、batch 变大时瓶颈怎么迁移」从感觉变成数据。**
+
+姊妹仓库：
+[kernel 级](https://github.com/BeiXiao-929/llm-decode-kernels)（单算子为什么快）·
+[训练侧账本](https://github.com/BeiXiao-929/dist-mfu-profiler)（显存/通信/MFU 怎么算准）。
+这一个补的是**系统级**：一个真跑起来的服务，一组并发，一条瓶颈曲线。
+
+> **当前状态：P0（骨架 + 可复现的测量工具）。还没有跑过服务，所以本文没有吞吐数字。**
+> 这是刻意的：先把「怎么算、怎么测、测不到怎么办」写死，再花卡时。
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P0 | 仓库骨架、环境指纹、KV 预算、smi 能力探测、单请求冒烟工具 | ✅ 可跑（本机已验证算得对） |
+| P1 | 给调度器插桩，单请求 vs 连续批处理（`running_seqs` / `kv_blocks` / `step_ms`） | ⬜ 待做 |
+| P2 | prompt × batch 矩阵，验证瓶颈迁移的预测 | ⬜ 待做 |
+| P3 | 分析写作 + 与两个姊妹仓库对账 | ⬜ 待做 |
+
+---
+
+## 这个仓库要回答的三个问题
+
+1. **这台机器上，decode 到底被什么卡住？** —— 算术强度 × ridge 的判据，加上有效带宽（反推）与算力利用率（拿不到就写拿不到）。
+2. **batch 变大时，瓶颈会在哪一点换人？** —— 先算拐点，再测；测出来对不上，说明还有第三个因素（KV 碎片、调度空转、attention 的 O(b²)）。
+3. **kernel 仓库说的「省 84.5% 发射」，在真实引擎里还剩多少？** —— 这条是三个仓库之间唯一的因果闭环，必须能对上数。
+
+---
+
+## 先算再跑：8 GiB 卡上的 KV 预算
+
+`make budget` 的真实输出（Qwen3-0.6B / bf16 / `util 0.85` / overhead 0.6 GiB）：
+
+```
+每 token KV = 114,688 B = 112.0 KiB
+权重 1.118 GiB | 8.0 GiB × 0.85 − 0.6 ⇒ KV 预算 5.082 GiB
+可容纳 token：47,579（硬上限） → 乘安全系数 0.75 后规划 35,684
+```
+
+| prompt | out | 每序列 tokens | 允许的 batch 上限 | batch 阶梯 |
+|---|---|---|---|---|
+| 128 | 128 | 256 | 32 | 1/2/4/8/16/32 |
+| 512 | 128 | 640 | 32 | 1/2/4/8/16/32 |
+| 2048 | 128 | 2176 | **16** | 1/2/4/8/16 |
+
+> 2048 那行只到 16，是**显存**决定的，不是实验设计决定的。把这张表写进 README，
+> 比事后说「OOM 了」有用：它同时解释了「为什么 batch 只扫到 16」，也是 P2 矩阵的合法性依据。
+
+**为什么必须先算**：8 GB 卡上最容易犯的错不是 kernel 慢，而是把 OOM 当拐点——
+batch 一路加大、爆显存、回退，然后宣布「batch 8 之后不再涨」。真正的拐点可能根本不在这。
+
+---
+
+## 快速开始
+
+**必须用独立 venv**：`sglang` / `vllm` 都要求 torch ≥ 2.6（vLLM 0.34 要 2.8），
+而 kernel 仓库锁的是 torch 2.4.1 + triton 3.0.0。混装会毁掉那边已经实测过的环境。
+
+```bash
+uv venv ~/.venvs/serving --python 3.12
+source ~/.venvs/serving/bin/activate
+uv pip install "sglang[all]"     # 或 pip install vllm
+pip install -r requirements.txt
+
+make p0            # lint + 20 个纯 CPU 测试 + env + probe + budget（不需要 GPU 服务）
+make serve RUN=1   # 按 KV 预算起服务（不带 RUN 只打印命令）
+make smoke         # 另一个终端：单请求 TTFT/TPOT vs 预测下界
+```
+
+`make serve` 打印的命令是**算出来的**，不是抄的：
+
+```
+[kv ] Qwen3-0.6B 每 token 112.0 KiB，预算 5.082 GiB ⇒ 可容 47579 token，规划 35684
+[cap] ctx=2048 ⇒ 预算内最多 17 路并发；--max-seqs 8 OK
+[预] decode 的 TPOT 下界 = 权重 1.12 GiB ÷ 272.0 GB/s ≈ 4.41 ms/token
+[cmd] python -m sglang.launch_server --model-path ... --context-length 2048 \
+      --max-running-requests 8 --mem-fraction-static 0.85 --disable-radix-cache
+```
+
+P0 刻意先 `--disable-radix-cache` / `--enforce-eager`：**先拿基线，再逐项打开**，
+否则「加速了多少」无从对比。
+
+---
+
+## P0 的两道门（过不了就别进 P2）
+
+### 门 A：这台机器能读到哪些 GPU 指标
+
+`make probe` 逐字段问 `nvidia-smi`，而不是一次问一串——
+因为**只要有一个字段不支持，整条命令可能报错但退出码仍是 0**（实测：`-c 1` 单独用会让
+`nvidia-smi` 打印 `ERROR: Option --query-gpu=... is not recognized` 并返回 0），
+那样得到的「全部字段不可用」是假阴性。
+
+| 结果 | 结论 |
+|---|---|
+| `utilization.gpu` + `utilization.memory` 有数 | **L2 可用**：采样佐证 L3 算出的有效带宽 |
+| 只有 `memory.used` / `clocks.sm` | 只走 L3，README 明写「本机无法测利用率」 |
+| 全不可用 | 只走 L3 |
+
+### 门 B：TPOT 的物理量级
+
+decode 单步必须至少把权重读一遍，所以 `TPOT ≥ 权重 ÷ 带宽`（本机 ≈ 4.41 ms）。
+`make smoke` 会打印 `实测 / 下界` 的比值：
+
+- `ratio ∈ [0.6, 2.0]` → 量级对得上，服务在快路径上
+- `ratio > 2` → eager 没关 / 精度不对 / 有别的进程占卡 / 在排队，**先修再往下**
+- `ratio < 1` → 权重比假设的小，或者 KV/权重被缓存了，要查
+
+这一步放在 P0 而不是 P2：如果量级就不对，后面 batch 扫描全是白测。
+
+---
+
+## 测量方法：三级降级，必须标注用的哪一级
+
+| 级别 | 手段 | 能拿到 | 本机可行性 |
+|---|---|---|---|
+| L1 | `nsys profile` kernel timeline | 每 kernel 起止、空隙 | ❌ WSL2 的 CUPTI 不暴露 kernel 活动（kernel 仓库已实测 `SKIPPED`） |
+| L2 | `nvidia-smi` 200 ms 采样 | `utilization.gpu/memory`、时钟、功耗 | ⚠️ 逐字段验证，见门 A |
+| L3 | 指标反推 | 有效带宽 = 每步字节 ÷ TPOT；算术强度 = FLOPs ÷ 字节 | ✅ 只要有 TTFT/TPOT 就能算，跨机器可比 |
+
+**L3 是主力**：与 GPU 计数器无关，和 kernel 仓库的
+`2.3 GB ÷ 17.0 ms ≈ 135 GB/s = 峰值 50%` 是同一套算法。
+L2 只用来佐证——若 L3 算出「带宽 45%」而 `utilization.memory` 显示 90%，
+说明还有别的东西在占带宽，值得追。
+
+> 忌讳：拿 `utilization.gpu` 当 MFU。它是「有 kernel 在跑的时间占比」，
+> 不是算力利用率。这个区别在面试里会被追问，写进 README 反而是加分。
+
+---
+
+## 目录
+
+```
+serving-profiler/
+├── common/
+│   ├── env.py          # 环境指纹（卡型/带宽/ridge/引擎版本），未知卡返回 None 不猜
+│   ├── io.py           # CSV 落盘，__FILL__ 不猜（与两个姊妹仓库同一套约定）
+│   └── kv_budget.py    # KV 显存预算 + 实验矩阵（本仓库的「先算」）
+├── serving/
+│   ├── launch.py       # 按预算拼启动命令（dry-run 优先）
+│   └── client.py       # OpenAI 兼容流式客户端（纯标准库），TTFT/TPOT 统计
+├── benchmarks/
+│   └── smoke.py        # 门 B：单请求 TPOT vs 物理下界
+├── tools/
+│   ├── probe_smi.py    # 门 A：逐字段探测 nvidia-smi 能力
+│   └── lint_eol.py     # 行尾门禁（CRLF 会让 make 直接报错）
+├── docs/p0-checklist.md
+└── results/            # 只提交 CSV；没测的写 __FILL__ 并写明原因
+```
+
+依赖方向单向：`serving / benchmarks → common`；`common` 不 import 任何引擎。
+
+---
+
+## 边界（P0 阶段就写死，避免越做越大）
+
+- **不做什么**：多卡/TP 实测、PD 分离、EP、量化算法本身、训练侧。8 GB 单卡上做不出可解释的结论。
+- **引擎不是被测对象**：结论一律带「8 GB 4060 Laptop / batch N / out 128 / 引擎版本」，
+  不写成「vLLM 的吞吐是多少」。
+- **单请求的 TTFT 不代表线上**：P0 只测 batch=1 的量级；排队与尾延迟在 P2 用并发扫描做。
+- **prompt 长度是近似**：P0 用重复短语凑长度，真正的 token 数以服务端 usage 为准（P2 换精确构造）。
+
+---
+
+## 参考
+
+- 课程主线：[datawhalechina/zero-to-sglang](https://github.com/datawhalechina/zero-to-sglang)（Part 0 部署 Qwen3-0.6B、Part II 手搓调度器、Part IV profiling）
+- 参考实现：[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang)
+- 对照引擎（可选 P4）：[BoundlessWindMoon/minivllm](https://github.com/BoundlessWindMoon/minivllm)

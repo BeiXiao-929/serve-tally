@@ -1,0 +1,105 @@
+# P0 执行清单（在 WSL 里跑，约 40 分钟，不含下载权重）
+
+> 原则：**每一步都有「看到什么才算过」**。看不到就停下来修，不要往下走——
+> 后面所有实验都建立在这四份凭证上。
+
+## 0. 前置
+
+```bash
+# 独立 venv（不要装进 kernel 仓库的环境）
+uv venv ~/.venvs/serving --python 3.12
+source ~/.venvs/serving/bin/activate
+uv pip install "sglang[all]"          # 若编译 flash-attn 超 40 min，见文末「失败分支」
+pip install -r requirements.txt
+
+# 权重（0.6B 约 1.2 GB）
+export MODEL_PATH=~/models/Qwen3-0.6B
+huggingface-cli download Qwen/Qwen3-0.6B --local-dir "$MODEL_PATH"
+```
+
+**过**：`python -c "import sglang, torch; print(sglang.__version__, torch.__version__)"` 有输出。
+**不过**：装不上就是环境问题，先解决，别改代码。
+
+## 1. 静态自检（不需要 GPU）
+
+```bash
+make p0
+```
+
+**过**：`20 passed` + `EOL: OK (all LF)` + 预算表 + probe 表都打印出来。
+**不过**：测试挂 = 公式错，先修公式（这一步拦住的是「预算算错 → batch 定错」）。
+
+## 2. 环境指纹（这是凭证 1）
+
+```bash
+make env SAVE=1        # 或 python -m common.env --save
+```
+
+**过**：`results/env_*.csv` 里 `gpu=NVIDIA GeForce RTX 4060 Laptop GPU`、
+`peak_bw_gbps=272.0`、`ridge=42.7`、`torch=2.x`、`engine=sglang`。
+**不过**：`peak_bw_gbps=None` 说明规格表没这张卡 → 手动补 `common/env.py` 的 `HW_SPEC`
+（**不要**拿 4050/4090 的数字代替）。
+
+## 3. smi 能力探测（这是凭证 2，决定后面用哪级测法）
+
+```bash
+make probe
+```
+
+**过**：每个字段一行，`supported` 是 True/False，且末尾有一句明确建议。
+记下 `utilization.gpu` / `utilization.memory` 是否可用——README 的「测量方法」表要按结果更新。
+
+> 已踩过的坑：`nvidia-smi --query-gpu=X -c 1` 会打印
+> `ERROR: Option --query-gpu=... is not recognized` 但**退出码是 0**。
+> 脚本已按「检查 stdout 是否以 ERROR 开头」修掉了；如果你手工验证，别只看 `$?`。
+
+## 4. 起服务（这是凭证 3 的前置）
+
+```bash
+make serve RUN=1        # 另一个终端
+# 看到 "Uvicorn running on http://127.0.0.1:30000" / "The server is fired up and ready"
+```
+
+```bash
+curl -s http://127.0.0.1:30000/v1/models | head -c 300
+```
+
+**过**：返回 JSON，`id` 是 `Qwen3-0.6B`。
+**不过 OOM**：把 `--max-seqs` 降到 1、`--context-length` 降到 1024 再试；
+仍 OOM 说明 overhead 估小了，把 `--overhead` 调到 1.0 重算预算（这一步的结论要回写 README）。
+
+## 5. 单请求冒烟（这是凭证 3，门 B）
+
+```bash
+make smoke
+```
+
+**过**：三次 `verdict=PASS`（`ratio` 在 0.6–2.0），`eff_bw_gbps` 在 100–270 之间。
+**不过**：按 README「门 B」的三条分支排查（eager、dtype、占卡、排队），修完重跑。
+
+**这一份 `results/smoke_*.csv` 就是「服务在快路径上」的唯一证据**，务必提交。
+
+## 6. 收尾：把 P0 的结论写回 README
+
+- 状态表里 `P0` 打勾；
+- 「测量方法」表把 L2 那一行从 ⚠️ 改成实测结论（可用 / 不可用）；
+- 若 `SMOKE` 的 `ratio` 明显 > 1（比如 1.6），在 README 里写清原因假设，留给 P1 验证。
+
+提交：
+
+```bash
+git add results/env_*.csv results/smi_probe_*.csv results/smoke_*.csv README.md
+git commit -m "feat(P0): 环境指纹 + smi 能力 + 单请求冒烟，服务进入快路径"
+```
+
+---
+
+## 失败分支
+
+| 现象 | 处理 |
+|---|---|
+| `flash-attn` 编译 > 40 min / 失败 | 用官方预编 wheel（按 torch/cuda/abi 选），或先退回不用 flash-attn 的路径把门 A/B 跑通，README 里注明「本阶段未启用 FA」 |
+| `sglang` 装不上（依赖冲突） | 换 `vllm`：`python -m serving.launch --engine vllm`；两个引擎的参数名在 `serving/launch.py` 里已分开 |
+| 服务起来了但 TTFT 特别长 | 先确认 `--disable-radix-cache` 生效（前缀缓存会让重复 prompt 的第 2 次 TTFT 失真） |
+| `nvidia-smi` 在 WSL 里字段全不可用 | 正常。README 改成「只走 L3」，并用 `utilization.memory` 的缺失写清为什么 |
+| 权重下载失败 | 用 `HF_ENDPOINT=https://hf-mirror.com` |
