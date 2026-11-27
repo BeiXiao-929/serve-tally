@@ -152,6 +152,11 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"TPOT p50={agg['tpot_p50_ms']} ms  "
               f"{agg['tok_s']} tok/s  goodput={agg['goodput_rps']}/s  "
               f"B_eff={agg['eff_bw_gbps']} GB/s")
+        bw = info.get("peak_bw_gbps")
+        if bw and isinstance(agg["eff_bw_gbps"], (int, float)) and agg["eff_bw_gbps"] > bw * 1.05:
+            agg["note"] = "eff_bw>peak"
+            print(f"       [WARN] B_eff 超过峰值 {bw} GB/s —— 这个数不可信，先自查："
+                  f"out_len 是否真达到、权重 GiB 是否填错、服务是不是在跑假实现")
 
     per_path = io.write_csv(io.result_path("load", args.out), all_rows, info,
                             extra_meta={"prompt_len_approx": args.prompt_len,
@@ -175,12 +180,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     if base and len(ok_levels) > 1:
         top = ok_levels[-1]
         try:
+            c_ratio = float(top["concurrency"]) / float(base["concurrency"])
             tput = float(top["tok_s"]) / float(base["tok_s"])
             lat = float(top["e2e_p50_ms"]) / float(base["e2e_p50_ms"])
-            print(f"\n倍数关系：吞吐 ×{tput:.2f}，e2e p50 ×{lat:.2f}"
-                  f"（c={base['concurrency']} → {top['concurrency']}）")
-            print("读法：吞吐涨得比延迟慢得多 ⇒ 批处理把固定开销摊掉了，但每步变慢了；"
-                  "两者相等 ⇒ 只是排队，没有真正的批处理收益。")
+            eff = tput / c_ratio
+            print(f"\n倍数关系（c={base['concurrency']} → {top['concurrency']}）："
+                  f"吞吐 ×{tput:.2f}，e2e p50 ×{lat:.2f}，批处理效率 {eff * 100:.0f}%")
+            if eff > 1.05:
+                print("读法：效率 >100% ⇒ 数据不可信（吞吐不可能超过并发倍数）："
+                      "查 n_tokens 是否把 SSE chunk 当成了 token 数、并发是否真的生效、"
+                      "是不是在跑假实现/缓存命中。")
+            elif eff >= 0.8:
+                print("读法：接近线性 ⇒ 固定开销（权重读取 + 发射）基本被摊掉了，这是真批处理。")
+            elif eff >= 0.4:
+                print("读法：有收益但有损失 ⇒ 每步变慢（attention 随 batch 增长、KV 读取占带宽），"
+                      "损失多少就写在 e2e 的那个倍数里。")
+            else:
+                print("读法：收益很小 ⇒ 吞吐没跟上并发，多半只是在排队："
+                      "查 GPU 是否被喂饱、是否 OOM 后降级、SLO 是否已经全线超限。")
         except (TypeError, ValueError, ZeroDivisionError):
             pass
     return 0
