@@ -59,6 +59,18 @@ def test_config_label(cache, graph, label):
     assert label in config_label(cache, graph)
 
 
+def test_sglang_metrics_flag():
+    """--enable-metrics 只在 metrics=True 时出现：sglang 不加就不暴露 /metrics。"""
+    assert "--enable-metrics" in cmd(engine="sglang", metrics=True)
+    assert "--enable-metrics" not in cmd(engine="sglang", metrics=False)
+
+
+def test_vllm_never_gets_sglang_flag():
+    """vLLM 的 /metrics 默认就开，不该硬塞一个不存在的参数（会直接启动失败）。"""
+    c = cmd(engine="vllm", metrics=True)
+    assert "--enable-metrics" not in c
+
+
 def test_unknown_engine_raises():
     with pytest.raises(SystemExit):
         cmd(engine="trtllm")

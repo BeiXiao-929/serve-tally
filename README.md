@@ -13,7 +13,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 仓库骨架、环境指纹、KV 预算、smi 能力探测、单请求冒烟工具 | ✅ 可跑（本机已验证算得对） |
-| P1 | 给调度器插桩，单请求 vs 连续批处理；**同一硬件上「基线 / 生产」两套配置各跑一遍** | ⬜ 待做 |
+| P1 | 单请求 vs 连续批处理；同一硬件上「基线 / 生产」两套配置各跑一遍（工具就绪：`make load` + `make metrics-watch`） | 🟡 待实测 |
 | P2 | prompt × batch 矩阵，验证瓶颈迁移的预测（工具已就绪：`make matrix`） | 🟡 待实测 |
 | P3 | 分析写作 + 与两个姊妹仓库对账 | ⬜ 待做 |
 
@@ -77,6 +77,8 @@ make load CONC=1             # 并发压测的第一个点（确认链路通）
 make serve RUN=1 PROD=1       # 生产配置：cache + CUDA Graph 都开
 make load CONC=1,2,4,8 PROD=1 # 生产配置下的并发曲线（P1 的主数据）
 make matrix PROD=1            # prompt × batch 矩阵，出「饱和点」（P2 的主数据）
+make metrics                  # /metrics 暴露了哪些指标（P1 插桩的前置）
+make metrics-watch            # 连续采样 running/queue → 时间序列
 ```
 
 `make serve` 打印的命令是**算出来的**，不是抄的：
@@ -185,6 +187,49 @@ prompt\batch        1        4       16
 结果落在 `results/matrix_*.csv`（一格一行）与 `results/matrixcell_*.csv`（逐请求），
 列与 `loadsum` 同源——统计口径全仓库只有一套。
 
+### 插桩：先把指标名问清楚，再写死
+
+```bash
+make metrics         # 一次性探测：/metrics 有哪些 family、四类各缺不缺（默认存 CSV）
+make metrics-watch   # 连续采样 running/queue/cache → results/metrics_series_*.csv
+```
+
+为什么要探测而不是照文档写：**指标名在不同引擎、不同版本里都不一样**——
+sglang 叫 `sglang:num_running_reqs`，vLLM 叫 `vllm:num_requests_running`；
+前缀命中率一个叫 `cache_hit_rate`、另一个叫 `gpu_prefix_cache_hit_rate`。
+照某个版本写死，换个版本就是「一个数都没有」，而且**不报错**——数据空了但实验照跑完。
+
+探测结果按四类归，每类对应后面要用它的地方：
+
+| 类别 | 典型指标 | 谁用 |
+|---|---|---|
+| `scheduling` | `num_running_reqs`、`num_queue_reqs` | P1：batch 随时间怎么变、有没有在排队 |
+| `kv_cache` | `token_usage`、`cache_hit_rate` | P1：显存压力；开缓存后命中率多少 |
+| `latency` | `time_to_first_token_seconds`（histogram） | P2：与服务端视角的 TTFT 对账 |
+| `tokens` | `generation_tokens_total` | P2：核对客户端数到的 token 数与服务端是否一致 |
+
+探测输出长这样（假服务，格式示意）：
+
+```
+[OK] scheduling —— 并发/调度（P1：batch 随时间怎么变）
+        sglang:num_running_reqs                      gauge      = 3.0
+        sglang:num_queue_reqs                        gauge      = 1.0
+[OK] kv_cache —— KV 缓存（P1：显存压力、前缀命中）
+        sglang:token_usage                           gauge      = 0.42
+[OK] latency —— 时序（P2：与客户端测的 TTFT/TPOT 对账）
+        sglang:time_to_first_token_seconds           histogram  = 1.0
+结论：覆盖 3/4 类 —— scheduling、kv_cache、latency
+```
+
+**缺了怎么办**（探测会把退路直接打出来）：
+
+- 缺 `scheduling`：P1 的核心数据没了。两条退路——换成暴露 `num_running_reqs` 的版本，或者给 minisgl 的 `scheduler.step` 打 patch 吐 CSV（纯 Python，改三行）。
+- 缺 `kv_cache`：显存压力只能用 `kv_budget` 的**公式**算，不能写成「实测」。
+- 缺 `latency`：影响不大，客户端侧的 TTFT/TPOT 本来就是主口径。
+
+`--enable-metrics` 由 `make serve` 自动加（`METRICS=off` 可关）；vLLM 的 `/metrics` 默认就开，
+所以那一支不加参数——不是漏写，测试里有用例守着。
+
 ### 实测数据（`make fill` 自动回填，别手改）
 
 P1：并发阶梯（一张表看「吞吐涨得比延迟快多少」）
@@ -284,12 +329,13 @@ serving-profiler/
 │   ├── matrix.py       # prompt × batch 矩阵（P2 主工具），空格子写原因
 │   ├── runner.py       # 跑一个并发级 + 失败分类（loadgen 与 matrix 共用）
 │   ├── plot.py         # 出图，缺数据画「no data」
-│   ├── conftest.py     # 假 SSE 服务：端到端自检不用 GPU、不用装引擎
 │   └── test_*.py       # 统计口径 / schema / 端到端 / 数据准备
 ├── tools/
 │   ├── probe_smi.py    # 门 A：逐字段探测 nvidia-smi 能力
+│   ├── metrics_probe.py # 插桩：探测 /metrics 指标名 + 连续采样
 │   ├── fill_tables.py  # 回填 README 的 AUTO 块（表只在一处生成）
 │   └── lint_eol.py     # 行尾门禁（CRLF 会让 make 直接报错）
+├── conftest.py         # 假 SSE 服务：端到端自检不用 GPU、不用装引擎
 ├── docs/p0-checklist.md
 └── results/            # 只提交 CSV 与 PNG；没测的写 __FILL__ 并写明原因
 ```

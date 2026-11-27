@@ -35,7 +35,8 @@ GIB = 1024 ** 3
 def build_command(engine: str, model_path: str, model_name: str, port: int,
                   ctx: int, max_seqs: int, util: float,
                   dtype: str = "bfloat16",
-                  cache: bool = False, graph: bool = False) -> List[str]:
+                  cache: bool = False, graph: bool = False,
+                  metrics: bool = True) -> List[str]:
     """拼启动命令。
 
     `cache` / `graph` 是两个**必须显式记录**的开关——它们直接改变 TTFT 与 TPOT：
@@ -48,6 +49,10 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
     注意两个引擎的**开关名是反的**（一个用 `--disable-*`，一个用 `--no-*` / eager）：
     - sglang：`--disable-radix-cache` / `--disable-cuda-graph`
     - vllm：`--no-enable-prefix-caching` / `--enforce-eager`
+
+    `metrics=True` 时给 sglang 加 `--enable-metrics`（暴露 `/metrics`）；
+    vLLM 的 `/metrics` 默认就开，不需要额外参数——所以那一支没有对应开关，
+    不是漏写。`tools/metrics_probe.py` 会真的去 `curl` 一遍确认，而不是相信这里。
     """
     if model_path.startswith("~"):
         # `--run` 走 os.execv，不经过 shell，`~` 不会被展开 → 引擎只会报「路径不存在」，
@@ -68,6 +73,8 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
             cmd.append("--disable-radix-cache")
         if not graph:
             cmd.append("--disable-cuda-graph")
+        if metrics:
+            cmd.append("--enable-metrics")     # 暴露 /metrics，供 tools/metrics_probe.py 采样
         return cmd
     if engine == "vllm":
         cmd = [
@@ -114,11 +121,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="前缀缓存：off=基线（干净但不生产），on=生产配置")
     ap.add_argument("--graph", choices=["on", "off"], default="off",
                     help="CUDA Graph：off=基线，on=生产配置")
+    ap.add_argument("--metrics", choices=["on", "off"], default="on",
+                    help="暴露 /metrics（sglang 加 --enable-metrics；vllm 默认就开）")
     ap.add_argument("--run", action="store_true", help="真正启动（默认只打印）")
     args = ap.parse_args(argv)
 
     cache = args.cache == "on"
     graph = args.graph == "on"
+    metrics = args.metrics == "on"
 
     info = envmod.collect(extra={"model": args.model_key})
     gpu = info.get("gpu") or "unknown"
@@ -157,10 +167,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     model_path = os.path.expanduser(args.model_path or f"~/models/{args.model_name}")
     cmd = build_command(engine, model_path, args.model_name, args.port,
                         args.ctx, args.max_seqs, args.util, args.dtype,
-                        cache=cache, graph=graph)
+                        cache=cache, graph=graph, metrics=metrics)
 
     print(f"\n[cfg] cache={'on' if cache else 'off'} graph={'on' if graph else 'off'}"
-          f" → {config_label(cache, graph)}")
+          f" metrics={'on' if metrics else 'off'} → {config_label(cache, graph)}")
     if cache:
         print("      注意：前缀缓存打开后，**重复 prompt 的第 2 次请求 TTFT 会失真**——"
               "冒烟与压测必须换 nonce（benchmarks/smoke.py 已默认加）。")

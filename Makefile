@@ -5,6 +5,7 @@ MODEL   ?= Qwen3-0.6B
 PORT    ?= 30000
 KEY     ?= qwen3-0.6b
 CONC    ?= 1,2,4,8
+METRICS ?= on
 PROMPTS ?= 128,512,2048
 BATCHES ?= 1,2,4,8,16,32
 CACHE   ?= off
@@ -17,7 +18,7 @@ CACHE   := on
 GRAPH   := on
 endif
 
-.PHONY: help env probe budget serve smoke load matrix plots fill report test lint-eol p0 clean
+.PHONY: help env probe budget serve smoke load matrix metrics metrics-watch plots fill report test lint-eol p0 clean
 
 help:
 	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本）"
@@ -26,7 +27,8 @@ help:
 	@echo "make serve     按预算启动服务（dry-run 打印命令；RUN=1 才真启动）"
 	@echo "               基线 PROD=0（cache/graph 关）；生产 PROD=1（都开）"
 	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
-	@echo "make load      并发阶梯压测（CONC=1,2,4,8）：延迟分位/吞吐/goodput/聚合带宽"
+	@echo "make metrics   问 /metrics 暴露了哪些指标，判断 P1 能不能插桩"
+	@echo "make metrics-watch  连续采样 running/queue/cache（P1 的时间序列）"
 	@echo "make matrix    prompt × batch 矩阵（PROMPTS/BATCHES 可覆盖），超预算的格子写原因"
 	@echo "make plots     从 results/*.csv 出 4 张图（无数据也不崩）"
 	@echo "make fill      把 README 的 AUTO 表从 CSV 重新生成（没数据就保持「尚未实测」）"
@@ -44,7 +46,7 @@ budget:
 
 serve:
 	$(PY) -m serving.launch --model-name $(MODEL) --model-key $(KEY) --port $(PORT) \
-		--cache $(CACHE) --graph $(GRAPH) \
+		--cache $(CACHE) --graph $(GRAPH) --metrics $(METRICS) \
 		$(if $(RUN),--run,)
 
 smoke:
@@ -62,6 +64,13 @@ matrix:
 		--base-url http://127.0.0.1:$(PORT) \
 		--cache $(CACHE) --graph $(GRAPH) \
 		--prompts $(PROMPTS) --batches $(BATCHES)
+
+metrics:
+	$(PY) -m tools.metrics_probe --base-url http://127.0.0.1:$(PORT) --save
+
+metrics-watch:
+	$(PY) -m tools.metrics_probe --base-url http://127.0.0.1:$(PORT) --watch \
+		--interval 0.5 --duration 60
 
 plots:
 	$(PY) -m benchmarks.plot
