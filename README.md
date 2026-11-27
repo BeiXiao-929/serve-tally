@@ -13,7 +13,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | 仓库骨架、环境指纹、KV 预算、smi 能力探测、单请求冒烟工具 | ✅ 可跑（本机已验证算得对） |
-| P1 | 给调度器插桩，单请求 vs 连续批处理（`running_seqs` / `kv_blocks` / `step_ms`） | ⬜ 待做 |
+| P1 | 给调度器插桩，单请求 vs 连续批处理；**同一硬件上「基线 / 生产」两套配置各跑一遍** | ⬜ 待做 |
 | P2 | prompt × batch 矩阵，验证瓶颈迁移的预测 | ⬜ 待做 |
 | P3 | 分析写作 + 与两个姊妹仓库对账 | ⬜ 待做 |
 
@@ -62,9 +62,12 @@ source ~/.venvs/serving/bin/activate
 uv pip install "sglang[all]"     # 或 pip install vllm
 pip install -r requirements.txt
 
-make p0            # lint + 20 个纯 CPU 测试 + env + probe + budget（不需要 GPU 服务）
-make serve RUN=1   # 按 KV 预算起服务（不带 RUN 只打印命令）
-make smoke         # 另一个终端：单请求 TTFT/TPOT vs 预测下界
+make p0                       # lint + 30 个纯 CPU 测试 + env + probe + budget（不需要 GPU 服务）
+make serve RUN=1              # 基线：cache/graph 都关（不带 RUN 只打印命令）
+make smoke                    # 另一个终端：单请求 TTFT/TPOT vs 预测下界
+
+make serve RUN=1 PROD=1       # 生产配置：cache + CUDA Graph 都开
+make smoke PROD=1             # 必须在同一套配置下测，否则 TPOT 不可比
 ```
 
 `make serve` 打印的命令是**算出来的**，不是抄的：
@@ -77,8 +80,23 @@ make smoke         # 另一个终端：单请求 TTFT/TPOT vs 预测下界
       --max-running-requests 8 --mem-fraction-static 0.85 --disable-radix-cache
 ```
 
-P0 刻意先 `--disable-radix-cache` / `--enforce-eager`：**先拿基线，再逐项打开**，
-否则「加速了多少」无从对比。
+### 两套配置：基线 vs 生产
+
+`CACHE` / `GRAPH` 两个开关决定这一轮测的是哪套环境，**两套都要留档**：
+
+| 配置 | 开关 | 引擎参数（两个引擎的写法是反的） | 指标会怎么变 | 用途 |
+|---|---|---|---|---|
+| 基线 | `PROD=0`（默认） | sglang `--disable-radix-cache --disable-cuda-graph`<br>vllm `--no-enable-prefix-caching --enforce-eager` | TPOT 含每步 launch 开销；重复 prompt 的 TTFT 不被缓存污染 | P0 门 B：量级对不对 |
+| 生产 | `PROD=1` | 不加上述参数 | TPOT 降低（发射被 graph 吃掉）；重复 prompt 的 TTFT 大降 | P1 对照：真实系统的剩余空间 |
+
+三条纪律：
+
+1. **一行数据只能属于一套配置。** `make smoke` 把 `config=cache=?,graph=?` 写进每一行——
+   基线 CSV 与生产 CSV 不许合并统计，也不许拿生产的 TPOT 去和基线的下界比。
+2. **开缓存后必须换 nonce，且放在开头。** 前缀缓存按前缀哈希，nonce 追加在尾部仍会命中；
+   `make_prompt()` 已把 nonce 放在最前面。手工压测踩同一个坑，TTFT 会变成「缓存命中后的时间」。
+3. **预热不算结果。** CUDA Graph 的第一张图是捕获出来的、Triton kernel 要编译，
+   `--warmup 1`（默认）就是为这两件事留的，否则 TTFT 被抬高，而且每轮抬高的幅度还不一样。
 
 ---
 

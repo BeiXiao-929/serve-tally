@@ -4,6 +4,15 @@ PY      ?= python
 MODEL   ?= Qwen3-0.6B
 PORT    ?= 30000
 KEY     ?= qwen3-0.6b
+CACHE   ?= off
+GRAPH   ?= off
+
+# PROD=1 强制 CACHE=on GRAPH=on（生产配置）；不写 PROD 时按 CACHE/GRAPH 各自的值
+PROD    ?= 0
+ifeq ($(PROD),1)
+CACHE   := on
+GRAPH   := on
+endif
 
 .PHONY: help env probe budget serve smoke test lint-eol p0 clean
 
@@ -12,6 +21,7 @@ help:
 	@echo "make probe     探测 nvidia-smi 哪些字段可用（决定 L2 还是只走 L3）"
 	@echo "make budget    KV 显存预算 + 实验矩阵（先算再跑）"
 	@echo "make serve     按预算启动服务（dry-run 打印命令；RUN=1 才真启动）"
+	@echo "               基线 PROD=0（cache/graph 关）；生产 PROD=1（都开）"
 	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
 	@echo "make test      纯 CPU 自检（不需要 GPU / 不需要装引擎）"
 	@echo "make p0        lint + env + probe + budget + test（P0 一把过）"
@@ -27,11 +37,13 @@ budget:
 
 serve:
 	$(PY) -m serving.launch --model-name $(MODEL) --model-key $(KEY) --port $(PORT) \
+		--cache $(CACHE) --graph $(GRAPH) \
 		$(if $(RUN),--run,)
 
 smoke:
 	$(PY) -m benchmarks.smoke --model $(MODEL) --model-key $(KEY) \
-		--base-url http://127.0.0.1:$(PORT)
+		--base-url http://127.0.0.1:$(PORT) \
+		--cache $(CACHE) --graph $(GRAPH)
 
 test:
 	$(PY) -m pytest -q

@@ -26,7 +26,7 @@ huggingface-cli download Qwen/Qwen3-0.6B --local-dir "$MODEL_PATH"
 make p0
 ```
 
-**过**：`20 passed` + `EOL: OK (all LF)` + 预算表 + probe 表都打印出来。
+**过**：`30 passed` + `EOL: OK (all LF)` + 预算表 + probe 表都打印出来。
 **不过**：测试挂 = 公式错，先修公式（这一步拦住的是「预算算错 → batch 定错」）。
 
 ## 2. 环境指纹（这是凭证 1）
@@ -56,9 +56,12 @@ make probe
 ## 4. 起服务（这是凭证 3 的前置）
 
 ```bash
-make serve RUN=1        # 另一个终端
+make serve RUN=1        # 基线配置（cache/graph 都关），另一个终端
 # 看到 "Uvicorn running on http://127.0.0.1:30000" / "The server is fired up and ready"
 ```
+
+P0 只跑**基线**：门 B 要判的是「TPOT 与权重÷带宽是否同量级」，把 graph 和缓存关掉才看得清。
+生产配置（`make serve RUN=1 PROD=1`）留到 P1——那时比的正是「引擎替你做掉了多少」。
 
 ```bash
 curl -s http://127.0.0.1:30000/v1/models | head -c 300
@@ -74,7 +77,9 @@ curl -s http://127.0.0.1:30000/v1/models | head -c 300
 make smoke
 ```
 
-**过**：三次 `verdict=PASS`（`ratio` 在 0.6–2.0），`eff_bw_gbps` 在 100–270 之间。
+**过**：三次 `verdict=PASS`（`ratio` 在 0.6–2.0），`eff_bw_gbps` 在 100–270 之间，
+且 CSV 的 `config` 列写着 `cache=off,graph=off`（与 `make serve` 的参数一致——客户端探不到服务端配置，
+记错了这份数据就作废）。
 **不过**：按 README「门 B」的三条分支排查（eager、dtype、占卡、排队），修完重跑。
 
 **这一份 `results/smoke_*.csv` 就是「服务在快路径上」的唯一证据**，务必提交。

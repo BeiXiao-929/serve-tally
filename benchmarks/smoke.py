@@ -9,6 +9,12 @@ decode 单步必须至少把权重读一遍，所以
 - 比值 > 2 → 服务不在快路径上（eager / 没插 kernel / 精度更高 / 有排队），先修再往下
 
 这一步过不了，后面 batch 扫描全是白测——所以放在 P0，不放 P2。
+
+配置纪律
+--------
+每行都带 `config=cache=?,graph=?` 列：基线与生产两套配置的 TPOT **不能混着比**。
+生产配置（graph on）的 TPOT 会更低，因为它把每步的 launch 开销消掉了——
+这正是 P1 要量化的那一项，所以两轮都要留档。
 """
 from __future__ import annotations
 
@@ -22,14 +28,16 @@ from serving.client import stream_chat
 GIB = 1024 ** 3
 
 
-def make_prompt(approx_tokens: int) -> str:
+def make_prompt(approx_tokens: int, nonce: str = "") -> str:
     """用英文重复短语近似 prompt 长度。
 
-    P0 只验证量级，不需要精确 token 数；每次跑都把「近似」写在结果里，
-    真正的长度以服务端 usage 为准（P2 再换成按 tokenizer 精确构造）。
+    `nonce` 放在**开头**，不是结尾：前缀缓存（radix / prefix caching）是按前缀做哈希的，
+    把 nonce 追加在尾部仍然会命中缓存，TTFT 会变成「缓存命中后的时间」，
+    与没开缓存的那一轮根本不可比。
     """
     unit = "The quick brown fox jumps over the lazy dog while counting tokens. "
-    return unit * max(1, approx_tokens // 12)
+    body = unit * max(1, approx_tokens // 12)
+    return f"[{nonce}] {body}" if nonce else body
 
 
 def predicted_floor_ms(weight_gib: float, ctx: int, kv_kib_per_token: float,
@@ -47,6 +55,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--prompt-len", type=int, default=128, help="近似 prompt token 数")
     ap.add_argument("--out-len", type=int, default=128)
     ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument("--warmup", type=int, default=1,
+                    help="预热请求数（不计入结果）：CUDA Graph 首次 replay 要捕获、Triton 要编译")
+    ap.add_argument("--cache", choices=["on", "off"], default="off",
+                    help="服务端前缀缓存状态（只用于记录，客户端无法探测）")
+    ap.add_argument("--graph", choices=["on", "off"], default="off",
+                    help="服务端 CUDA Graph 状态（只用于记录）")
     ap.add_argument("--gpu-mem", type=float, default=8.0)
     ap.add_argument("--util", type=float, default=0.85)
     ap.add_argument("--overhead", type=float, default=0.6)
@@ -58,11 +72,29 @@ def main(argv: Optional[List[str]] = None) -> int:
                             prompts=(), out_len=0)
     w_gib, kv_kib = s["weight_gib"], s["kv_kib_per_token"]
 
-    prompt = make_prompt(args.prompt_len)
+    cfg = f"cache={args.cache},graph={args.graph}"
     rows: List[Dict[str, object]] = []
     print(f"[env] gpu={info.get('gpu')} bw={bw} engine={info.get('engine')}"
           f"/{info.get('engine_version')}")
+    print(f"[cfg] {cfg}"
+          f"{'（生产配置）' if args.cache == 'on' and args.graph == 'on' else '（基线/混合）'}"
+          f"  warmup={args.warmup}")
+    print("      以上是**本地记录值**，客户端探不到服务端真实配置——"
+          "必须与启动服务时的 CACHE/GRAPH 一致，否则这份 CSV 会骗人。")
+
+    # 预热：不记录。CUDA Graph 的第一张图是捕获出来的，Triton kernel 要编译，
+    # 把这一段的耗时算进去会把 TTFT 抬高一倍以上，且每轮都不一样。
+    for _ in range(args.warmup):
+        try:
+            stream_chat(args.base_url, args.model,
+                        make_prompt(args.prompt_len, nonce=f"warmup-{_}"), 8)
+        except RuntimeError as exc:
+            print(f"[ERROR] {exc}\n先确认服务在跑：make serve（另一个终端）", flush=True)
+            return 1
+
     for i in range(args.repeats):
+        # 每次换 nonce，且放在开头：开前缀缓存时也不能命中上一次的 prefix
+        prompt = make_prompt(args.prompt_len, nonce=f"run{i}")
         try:
             m = stream_chat(args.base_url, args.model, prompt, args.out_len)
         except RuntimeError as exc:
@@ -74,6 +106,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             eff = round(per_step / (m["tpot_ms"] / 1000.0) / 1e9, 1)
         row = {
             "run": i,
+            "config": cfg,
             "prompt_tokens_approx": args.prompt_len,
             "out_len": args.out_len,
             "n_tokens": m["n_tokens"],
@@ -99,7 +132,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     path = io.write_csv(io.result_path("smoke"), rows, info,
                         extra_meta={"prompt_len_approx": args.prompt_len,
                                     "out_len": args.out_len,
-                                    "repeats": args.repeats})
+                                    "repeats": args.repeats,
+                                    "warmup": args.warmup,
+                                    "cache": args.cache, "graph": args.graph})
     print(f"\n写出 {path}")
 
     verdicts = [r["verdict"] for r in rows]

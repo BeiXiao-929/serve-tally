@@ -14,6 +14,8 @@ P0 的目标只有一个：**让「起服务」这件事的每个参数都有出
 - 任何环境下 `python -m serving.launch` 都能 exit 0 并打印完整命令（dry-run）
 - `--run` 且引擎缺失时 exit 2，提示里带安装命令
 - 打印的 max-num-seqs 必须 ≤ kv 预算允许的 batch（两者不一致就是 bug）
+- `--cache on --graph on` 时命令里**不出现**任何 `--disable-*`（反过来的也一样）：
+  开关拼反了不会报错，只会让你在不知道的情况下测了基线
 """
 from __future__ import annotations
 
@@ -32,9 +34,27 @@ GIB = 1024 ** 3
 
 def build_command(engine: str, model_path: str, model_name: str, port: int,
                   ctx: int, max_seqs: int, util: float,
-                  dtype: str = "bfloat16") -> List[str]:
+                  dtype: str = "bfloat16",
+                  cache: bool = False, graph: bool = False) -> List[str]:
+    """拼启动命令。
+
+    `cache` / `graph` 是两个**必须显式记录**的开关——它们直接改变 TTFT 与 TPOT：
+
+    | 配置 | cache | graph | 用途 |
+    |---|---|---|---|
+    | 基线 | off | off | P0 拿干净基线；比生产配置慢，但每一项开销都还在 |
+    | 生产 | on | on | P1 起对照；CUDA Graph 消掉发射、前缀缓存消掉重复 prefill |
+
+    注意两个引擎的**开关名是反的**（一个用 `--disable-*`，一个用 `--no-*` / eager）：
+    - sglang：`--disable-radix-cache` / `--disable-cuda-graph`
+    - vllm：`--no-enable-prefix-caching` / `--enforce-eager`
+    """
+    if model_path.startswith("~"):
+        # `--run` 走 os.execv，不经过 shell，`~` 不会被展开 → 引擎只会报「路径不存在」，
+        # 报错离真正原因很远，所以在这里直接拦掉。
+        raise SystemExit(f"model_path 不能带 ~：{model_path}（exec 不经过 shell，请用绝对路径）")
     if engine == "sglang":
-        return [
+        cmd = [
             sys.executable, "-m", "sglang.launch_server",
             "--model-path", model_path,
             "--served-model-name", model_name,
@@ -43,10 +63,14 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
             "--max-running-requests", str(max_seqs),
             "--mem-fraction-static", f"{util}",
             "--dtype", dtype,
-            "--disable-radix-cache",   # P0 先关前缀缓存：它会让「同 prompt 多次请求」的 TTFT 失真
         ]
+        if not cache:
+            cmd.append("--disable-radix-cache")
+        if not graph:
+            cmd.append("--disable-cuda-graph")
+        return cmd
     if engine == "vllm":
-        return [
+        cmd = [
             sys.executable, "-m", "vllm.entrypoints.openai.api_server",
             "--model", model_path,
             "--served-model-name", model_name,
@@ -55,9 +79,21 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
             "--max-num-seqs", str(max_seqs),
             "--gpu-memory-utilization", f"{util}",
             "--dtype", dtype,
-            "--enforce-eager",         # P0 先关 CUDA Graph：先有基线，再谈它吃掉多少
         ]
+        if not cache:
+            cmd.append("--no-enable-prefix-caching")
+        if not graph:
+            cmd.append("--enforce-eager")
+        return cmd
     raise SystemExit(f"未知引擎 {engine}（可选 sglang / vllm）")
+
+
+def config_label(cache: bool, graph: bool) -> str:
+    if cache and graph:
+        return "生产配置（radix cache ON + CUDA Graph ON）"
+    if not cache and not graph:
+        return "基线配置（cache OFF + graph OFF）"
+    return f"混合配置（cache {'ON' if cache else 'OFF'} + graph {'ON' if graph else 'OFF'}）"
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -74,8 +110,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--util", type=float, default=0.85)
     ap.add_argument("--overhead", type=float, default=0.6, help="权重之外的固定开销 GiB")
     ap.add_argument("--dtype", default="bfloat16")
+    ap.add_argument("--cache", choices=["on", "off"], default="off",
+                    help="前缀缓存：off=基线（干净但不生产），on=生产配置")
+    ap.add_argument("--graph", choices=["on", "off"], default="off",
+                    help="CUDA Graph：off=基线，on=生产配置")
     ap.add_argument("--run", action="store_true", help="真正启动（默认只打印）")
     args = ap.parse_args(argv)
+
+    cache = args.cache == "on"
+    graph = args.graph == "on"
 
     info = envmod.collect(extra={"model": args.model_key})
     gpu = info.get("gpu") or "unknown"
@@ -111,13 +154,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         found, _ = envmod.engine_info()
         engine = found or "sglang"
 
-    model_path = args.model_path or f"~/models/{args.model_name}"
+    model_path = os.path.expanduser(args.model_path or f"~/models/{args.model_name}")
     cmd = build_command(engine, model_path, args.model_name, args.port,
-                        args.ctx, args.max_seqs, args.util, args.dtype)
+                        args.ctx, args.max_seqs, args.util, args.dtype,
+                        cache=cache, graph=graph)
 
+    print(f"\n[cfg] cache={'on' if cache else 'off'} graph={'on' if graph else 'off'}"
+          f" → {config_label(cache, graph)}")
+    if cache:
+        print("      注意：前缀缓存打开后，**重复 prompt 的第 2 次请求 TTFT 会失真**——"
+              "冒烟与压测必须换 nonce（benchmarks/smoke.py 已默认加）。")
+    if not graph:
+        print("      注意：graph 关掉时 TPOT 里含每步的 launch 开销；"
+              "这正好是 P1 要对比的那一项。")
     print("\n[cmd] " + " ".join(shlex.quote(c) for c in cmd))
-    print("\n提示：P0 先 --disable-radix-cache / --enforce-eager，"
-          "拿到基线后再逐项打开，否则「加速了多少」无从对比。")
+    print(f"\n提示：当前是{config_label(cache, graph)}。"
+          f"基线（PROD=0）与生产（PROD=1）两套都要测，否则说不清「哪些开销被引擎吃掉了」。")
 
     if not args.run:
         print("\n（dry-run；加 --run 才真正启动）")
