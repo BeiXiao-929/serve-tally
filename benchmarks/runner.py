@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Tuple
 
 from common import io
-from common.workload import make_prompt
+from common.workload import make_prompt, make_shared_prompt
 from serving.client import stream_chat
 
 OOM_RE = re.compile(r"out of memory|OutOfMemory|OOM|CUDA error: out of memory", re.I)
@@ -40,12 +40,26 @@ def classify(err: str) -> str:
 
 
 def run_level(base_url: str, model: str, concurrency: int, total: int,
-              prompt_tokens: int, out_len: int, tag: str) -> Tuple[List[Dict[str, object]], float]:
-    """保持 concurrency 个请求在飞，共发 total 个。返回（逐请求行, 墙钟秒）。"""
+              prompt_tokens: int, out_len: int, tag: str,
+              prompt_mode: str = "cold", shared_nonce: str = "") -> Tuple[List[Dict[str, object]], float]:
+    """保持 concurrency 个请求在飞，共发 total 个。返回（逐请求行, 墙钟秒）。
+
+    `prompt_mode`：
+    - `cold`（默认）：每请求唯一 nonce 且在开头 → 前缀命中率恒为 0。
+      这一种测「没有前缀复用」，两套配置的差异只能来自 graph。
+    - `shared`：整批共用一段长前缀，只有尾部不同 → 能命中。
+      这一种才量得出「缓存省了多少 TTFT」，命中率由调用方从 `/metrics` 取。
+    """
     rows: List[Dict[str, object]] = []
 
+    def prompt_for(idx: int) -> str:
+        if prompt_mode == "shared":
+            return make_shared_prompt(prompt_tokens, shared_nonce or f"{tag}-sys",
+                                      tail=f"c{concurrency}-r{idx}")
+        return make_prompt(prompt_tokens, nonce=f"{tag}-c{concurrency}-r{idx}")
+
     def one(idx: int) -> None:
-        prompt = make_prompt(prompt_tokens, nonce=f"{tag}-c{concurrency}-r{idx}")
+        prompt = prompt_for(idx)
         row: Dict[str, object] = {"concurrency": concurrency, "idx": idx,
                                   "ok": True, "err": "", "status": "ok"}
         try:
@@ -93,7 +107,7 @@ def empty_summary(status: str, note: str, concurrency: int, total: int) -> Dict[
     out: Dict[str, object] = {
         "concurrency": concurrency, "requests": total, "ok": 0, "err": total,
         "wall_s": io.FILL, "n_tokens": 0, "tok_s": io.FILL,
-        "goodput_rps": io.FILL, "eff_bw_gbps": io.FILL,
+        "goodput_rps": io.FILL, "eff_bw_gbps": io.FILL, "cache_hit_rate": io.FILL,
         "status": status, "note": note, "oom": False,
     }
     for name in ("ttft", "tpot", "e2e"):

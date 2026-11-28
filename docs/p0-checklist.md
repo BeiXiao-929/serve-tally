@@ -20,13 +20,25 @@ huggingface-cli download Qwen/Qwen3-0.6B --local-dir "$MODEL_PATH"
 **过**：`python -c "import sglang, torch; print(sglang.__version__, torch.__version__)"` 有输出。
 **不过**：装不上就是环境问题，先解决，别改代码。
 
+## 0.5 核对引擎参数名并锁版本（这是凭证 0，最容易漏）
+
+```bash
+make check-flags REQUIRE=1      # 逐个对照 --help，缺一个就 exit≠0
+make pin-engine                 # 核对通过后把版本写进 engines.txt
+```
+
+**过**：每个开关都打 `✓`，`engines.txt` 里出现 `sglang==x.y.z`，`results/engine_flags_*.csv` 落盘。
+**不过**：报 `MISSING` 时会列出「当前版本里名字相近的参数」，照它改 `serving/flags.py` 的候选表。
+**为什么放在最前面**：开关名被静默忽略时，服务照样起来、压测照样出数，只是你以为的基线
+其实是生产配置——这种错到 P3 对账时才发现，前面几轮全得重跑。
+
 ## 1. 静态自检（不需要 GPU）
 
 ```bash
 make p0
 ```
 
-**过**：`30 passed` + `EOL: OK (all LF)` + 预算表 + probe 表都打印出来。
+**过**：`110 passed` + `EOL: OK (all LF)` + 预算表 + probe 表都打印出来。
 **不过**：测试挂 = 公式错，先修公式（这一步拦住的是「预算算错 → batch 定错」）。
 
 ## 2. 环境指纹（这是凭证 1）
@@ -79,7 +91,8 @@ make smoke
 
 **过**：三次 `verdict=PASS`（`ratio` 在 0.6–2.0），`eff_bw_gbps` 在 100–270 之间，
 且 CSV 的 `config` 列写着 `cache=off,graph=off`（与 `make serve` 的参数一致——客户端探不到服务端配置，
-记错了这份数据就作废）。
+记错了这份数据就作废）。`cache_hit_rate` 应为 0（cold 负载，nonce 在开头）；
+若这一轮声称 `CACHE=on`，`make smoke` 会先要求 `/metrics` 可读，读不到直接退出。
 **不过**：按 README「P0 检查 2」的三条分支排查（eager、dtype、占卡、排队），修完重跑。
 
 **这一份 `results/smoke_*.csv` 就是「服务在快路径上」的唯一证据**，务必提交。

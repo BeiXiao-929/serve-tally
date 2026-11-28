@@ -10,7 +10,7 @@ from common import io
 
 MATRIX_KEYS = {
     "prompt", "concurrency", "requests", "ok", "err", "wall_s", "tok_s",
-    "goodput_rps", "eff_bw_gbps", "status", "oom", "note", "config",
+    "goodput_rps", "eff_bw_gbps", "cache_hit_rate", "status", "oom", "note", "config",
     "ttft_p50_ms", "ttft_p90_ms", "ttft_p99_ms",
     "tpot_p50_ms", "tpot_p90_ms", "tpot_p99_ms",
     "e2e_p50_ms", "e2e_p90_ms", "e2e_p99_ms",

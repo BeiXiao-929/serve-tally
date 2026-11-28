@@ -1,0 +1,24 @@
+# engines.txt —— 推理引擎的锁定版本（每行一个 `包名==版本`）
+#
+# 为什么必须有这个文件
+# --------------------
+# 这份仓库的全部结论都是「某个引擎的某个版本在 8 GB 卡上的行为」。
+# 引擎小版本之间会改参数名：
+#   --disable-cuda-graph       → --disable-decode-cuda-graph
+#   --cuda-graph-max-bs        → --cuda-graph-max-bs-decode
+# 名字对不上时，引擎可能直接启动失败（好情况），也可能静默忽略（坏情况：
+# 你以为测的是基线，其实测的是生产配置，整轮数据作废且看不出来）。
+#
+# 用法
+# ----
+#   1. 装好引擎后先核对参数名：   make check-flags
+#   2. 核对通过后把版本写在这里： make pin-engine
+#      （等价于 python -m serving.flags --pin，会写成 `sglang==x.y.z`）
+#   3. 之后每次采集，CSV 头里的 engine_pin 字段就是这份文件里的版本。
+#      engine_pin 为空 = 未锁版本，那份数据换台机器复现不出来。
+#
+# 换版本时：改这里的版本号 → 重跑 make check-flags → 上一轮数据与新数据不合并统计。
+#
+# 下面是格式示例（取消注释并填成核对通过的那个版本）：
+# sglang==0.5.2
+# vllm==0.34.0

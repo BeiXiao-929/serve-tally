@@ -10,6 +10,7 @@ PROMPTS ?= 128,512,2048
 BATCHES ?= 1,2,4,8,16,32
 CACHE   ?= off
 GRAPH   ?= off
+PROMPT_MODE ?= cold
 
 # PROD=1 强制 CACHE=on GRAPH=on（生产配置）；不写 PROD 时按 CACHE/GRAPH 各自的值
 PROD    ?= 0
@@ -18,14 +19,17 @@ CACHE   := on
 GRAPH   := on
 endif
 
-.PHONY: help env probe budget serve smoke load matrix metrics metrics-watch plots fill report test lint-eol p0 clean
+.PHONY: help env probe budget serve smoke load matrix metrics metrics-watch plots fill report test lint-eol p0 check-flags pin-engine clean
 
 help:
-	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本）"
+	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本 + engines.txt 里锁的版本）"
+	@echo "make check-flags  核对引擎命令行参数是否真存在于当前版本（装好后第一件事）"
+	@echo "make pin-engine   核对通过后把引擎版本写进 engines.txt"
 	@echo "make probe     探测 nvidia-smi 哪些字段可用（决定 L2 还是只走 L3）"
 	@echo "make budget    KV 显存预算 + 实验矩阵（先算再跑）"
 	@echo "make serve     按预算启动服务（dry-run 打印命令；RUN=1 才真启动）"
 	@echo "               基线 PROD=0（cache/graph 关）；生产 PROD=1（都开）"
+	@echo "               归因要跑满 2×2：再加 CACHE=on GRAPH=off 与 CACHE=off GRAPH=on"
 	@echo "make smoke     单请求冒烟：TTFT/TPOT/有效带宽 vs 预测下界"
 	@echo "make metrics   问 /metrics 暴露了哪些指标，判断 P1 能不能插桩"
 	@echo "make metrics-watch  连续采样 running/queue/cache（P1 的时间序列）"
@@ -37,6 +41,14 @@ help:
 
 env:
 	$(PY) -m common.env $(if $(SAVE),--save,)
+
+# 装好引擎后的第一件事：参数名核对不过，这一轮数据不可用（开关会被静默忽略）。
+# 引擎没装时 SKIP 且 exit 0，这样纯 CPU 的 P0 不受影响；要严格用 REQUIRE=1。
+check-flags:
+	$(PY) -m serving.flags --save $(if $(REQUIRE),--require,)
+
+pin-engine:
+	$(PY) -m serving.flags --pin $(if $(REQUIRE),--require,)
 
 probe:
 	$(PY) -m tools.probe_smi
@@ -57,7 +69,8 @@ smoke:
 load:
 	$(PY) -m benchmarks.loadgen --model $(MODEL) --model-key $(KEY) \
 		--base-url http://127.0.0.1:$(PORT) \
-		--cache $(CACHE) --graph $(GRAPH) --concurrency $(CONC)
+		--cache $(CACHE) --graph $(GRAPH) --concurrency $(CONC) \
+		--prompt-mode $(PROMPT_MODE)
 
 matrix:
 	$(PY) -m benchmarks.matrix --model $(MODEL) --model-key $(KEY) \

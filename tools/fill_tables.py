@@ -72,19 +72,23 @@ def build_load(results: Path) -> Tuple[Optional[str], str]:
     p = latest(results, "loadsum")
     if not p:
         return None, "缺 `loadsum_*.csv`（先跑 `make load`）"
-    _, rows = io.read_csv(p)
+    meta, rows = io.read_csv(p)
     if not rows:
         return None, f"{p.name} 是空的"
-    lines = ["| concurrency | TTFT p50 ms | TPOT p50 ms | tok/s | goodput /s | B_eff GB/s | status |",
-             "|---|---|---|---|---|---|---|"]
+    # hit 列是 P1 归因的前提：同样是「生产配置」，命中率 0 与 0.9 的 TTFT 差着量级。
+    # 命中率拿不到时写 __FILL__，不写 0——0 表示「查过、没命中」。
+    lines = ["| concurrency | TTFT p50 ms | TPOT p50 ms | tok/s | goodput /s "
+             "| B_eff GB/s | hit | status |",
+             "|---|---|---|---|---|---|---|---|"]
     for r in sorted(rows, key=lambda x: float(x.get("concurrency") or 0)):
         lines.append(f"| {r.get('concurrency')} | {fnum(r.get('ttft_p50_ms'), 2)} "
                      f"| {fnum(r.get('tpot_p50_ms'), 2)} | {fnum(r.get('tok_s'))} "
                      f"| {fnum(r.get('goodput_rps'), 3)} | {fnum(r.get('eff_bw_gbps'))} "
+                     f"| {fnum(r.get('cache_hit_rate'), 3)} "
                      f"| {r.get('status')} |")
-    meta = io.read_csv(p)[0]
     lines.append("")
     lines.append(f"> 来源 `{p.name}`；配置 `{rows[0].get('config')}`；"
+                 f"负载 `{rows[0].get('prompt_mode') or 'cold'}`；"
                  f"SLO TTFT≤{meta.get('slo_ttft_ms')} ms、TPOT≤{meta.get('slo_tpot_ms')} ms。")
     return "\n".join(lines), f"已用 {p.name}"
 

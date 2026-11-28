@@ -7,8 +7,12 @@
 
 字段
 ----
-gpu_count / gpu / driver / cuda / torch / engine / engine_version / model /
-clock_sm_mhz / peak_bw_gbps / peak_tflops_fp32 / ridge / seed
+gpu_count / gpu / driver / cuda / torch / engine / engine_version / engine_pin /
+model / clock_sm_mhz / peak_bw_gbps / peak_tflops_fp32 / ridge / seed
+
+`engine_pin` 是 `engines.txt` 里锁的版本。空着说明这个仓库还没锁版本——
+那这份 CSV 里的「引擎版本」只是当时碰巧装的那一个，换台机器就复现不出来。
+所以它要跟着数据一起落盘，而不是写在 README 里等人去查。
 
 验收标准
 --------
@@ -21,10 +25,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_SEED = 1234
@@ -40,10 +46,32 @@ HW_SPEC: Dict[str, Dict[str, float]] = {
 
 HEADER_KEYS = [
     "gpu_count", "gpu", "driver", "cuda", "torch", "engine", "engine_version",
-    "model", "clock_sm_mhz", "peak_bw_gbps", "peak_tflops_fp32", "ridge", "seed",
+    "engine_pin", "model", "clock_sm_mhz", "peak_bw_gbps", "peak_tflops_fp32",
+    "ridge", "seed",
 ]
 
 ENGINE_PKGS = ("sglang", "vllm", "minisgl")
+
+PIN_FILE = Path(__file__).resolve().parent.parent / "engines.txt"
+_PIN_RE = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)\s*(?:==|@)\s*(?P<ver>\S+)$")
+
+
+def read_engine_pin(path: Optional[Path] = None) -> Dict[str, str]:
+    """读 `engines.txt` 里 `sglang==x.y.z` 这样的锁定行。
+
+    放在 common 而不是 serving：环境指纹和 CSV 头都要用它，
+    而 `serving` 依赖 `common`，方向不能反过来。
+    """
+    p = path or PIN_FILE
+    pins: Dict[str, str] = {}
+    if not p.exists():
+        return pins
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        m = _PIN_RE.match(line)
+        if m:
+            pins[m.group("name")] = m.group("ver")
+    return pins
 
 
 def _run(cmd: List[str], timeout: int = 20) -> Optional[str]:
@@ -128,6 +156,8 @@ def collect(extra: Optional[Dict[str, Any]] = None,
     engine, engine_version = engine_info()
     info["engine"] = engine
     info["engine_version"] = engine_version
+    # 锁的版本跟着数据走：空 = 未锁版本，这份 CSV 不可复现
+    info["engine_pin"] = read_engine_pin().get(engine or "", None)
     info["model"] = None
     info["seed"] = seed
 
@@ -165,6 +195,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if info["peak_bw_gbps"] is None and info["gpu"]:
         print(f"[WARN] 规格表里没有 {info['gpu']}：带宽与 ridge 写 None，"
               f"需要手工补 common/env.py 的 HW_SPEC（不要用相近型号代替）",
+              file=sys.stderr)
+    if info["engine"] and not info["engine_pin"]:
+        print(f"[WARN] engines.txt 里没有 {info['engine']} 的锁定版本"
+              f"（当前装的是 {info['engine_version']}）：换台机器就复现不出这批数据。\n"
+              f"       核对开关名通过后跑 make pin-engine，把版本写进去。",
               file=sys.stderr)
     return 0
 

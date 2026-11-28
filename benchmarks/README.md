@@ -47,7 +47,28 @@ prompt\batch        1        4       16
 结果落 `results/matrix_*.csv`（一格一行）与 `results/matrixcell_*.csv`（逐请求），
 列与 `loadsum` 同源——统计口径全仓库只有一套。
 
-## 二、`/metrics` 探测：先把指标名问清楚，再写死
+## 二、`loadgen` 的两种负载：`cold` 与 `shared`
+
+```bash
+make load CONC=1,2,4,8                    # cold（默认）：每请求唯一 nonce
+make load CONC=1,2,4,8 PROMPT_MODE=shared # shared：整批共用长前缀
+```
+
+| 模式 | prompt 长什么样 | 命中率 | 回答什么 |
+|---|---|---|---|
+| `cold` | `[<tag>-c8-r3] The quick brown fox…` | 恒 0 | graph 的净收益。命中率被 nonce 主动按死，两套配置的 TTFT 差异只能来自 graph |
+| `shared` | `[<tag>-sys] The quick brown fox… <req id=c8-r3>` | 接近 1 | 前缀缓存省了多少 TTFT |
+
+两种模式都要跑，原因写在主 README 的「归因需要两种负载」：只跑 `cold` 会得出
+「前缀缓存没收益」的假结论（命中率被 nonce 按死了），只跑 `shared` 又会让
+「省发射」和「省 prefill」两笔账混在一起。
+
+`loadsum` 里的 `cache_hit_rate` 由 `common/metrics.hit_rate` 计算：**每级压测前后各抓一次
+`/metrics`，用 counter 差分**，拿不到 gauge 的率时才退回 gauge。取不到就写 `__FILL__`。
+顺手能查一个错：声称 `CACHE=on` 但 `cold` 负载命中率 >0.5，说明 nonce 没生效，
+那一轮 TTFT 已经是「命中后」的时间，不可用。
+
+## 三、`/metrics` 探测：先把指标名问清楚，再写死
 
 ```bash
 make metrics         # 一次性探测：/metrics 有哪些 family、四类各缺不缺（默认存 CSV）
@@ -91,7 +112,7 @@ sglang 用 `sglang:num_running_reqs`，vLLM 用 `vllm:num_requests_running`；
 `--enable-metrics` 由 `make serve` 自动加（`METRICS=off` 可关）；vLLM 的 `/metrics` 默认就开，
 所以那一支不加参数——不是漏写，测试里有用例守着。
 
-## 三、压测器自带端到端自检
+## 四、压测器自带端到端自检
 
 `test_loadgen_e2e.py` 起一个假 SSE 服务，把线程池、SSE 解析、分位统计、CSV 落盘整条链路跑通——
 不需要 GPU，也不需要装引擎。所以 P0 阶段就能验证「起服务 → 压测 → 出图 → 回填」这条链路没坏，
@@ -100,7 +121,7 @@ sglang 用 `sglang:num_running_reqs`，vLLM 用 `vllm:num_requests_running`；
 `conftest.py` 提供这个假服务；`test_matrix.py` 覆盖五种格子状态的分类逻辑，
 `test_stats.py` 覆盖分位与 goodput，`test_plot.py` 覆盖「没数据时画 no data」。
 
-## 四、出图纪律
+## 五、出图纪律
 
 1. **图内文字用英文**——matplotlib 默认字体没有中文字形，写中文会渲染成方框。
 2. **图注中文写三件事**：回答什么问题、数据来自哪个 CSV、读图注意什么。

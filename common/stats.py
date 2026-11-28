@@ -84,8 +84,15 @@ def effective_bw_gbps(tok_s: float, concurrency: int, weight_gib: float,
 
 def aggregate(rows: List[dict], wall_s: float, concurrency: int,
               weight_gib: float, ctx_tokens: int, kv_kib_per_token: float,
-              slo_ttft_ms: float, slo_tpot_ms: float) -> dict:
-    """把逐请求结果聚合成一行 summary（就是 P1 那条曲线上的一个点）。"""
+              slo_ttft_ms: float, slo_tpot_ms: float,
+              cache_hit_rate: object = FILL) -> dict:
+    """把逐请求结果聚合成一行 summary（就是 P1 那条曲线上的一个点）。
+
+    `cache_hit_rate` 必须由调用方从 `/metrics` 取（见 `common/metrics.hit_rate`），
+    取不到就传 `FILL`。**不要传 0**——0 表示「查过、这一轮一次都没命中」，
+    而 `FILL` 表示「不知道」。P1 要拿它把「graph 消掉发射」和「前缀缓存命中去掉
+    prefill」两笔收益分开，把「不知道」写成 0 会让分解凭空多出一份解释。
+    """
     ok_rows = [r for r in rows if r.get("ok")]
     ttft = [r["ttft_ms"] for r in ok_rows if isinstance(r.get("ttft_ms"), (int, float))]
     tpot = [r["tpot_ms"] for r in ok_rows if isinstance(r.get("tpot_ms"), (int, float))]
@@ -106,6 +113,7 @@ def aggregate(rows: List[dict], wall_s: float, concurrency: int,
         "slo_tpot_ms": slo_tpot_ms,
         "eff_bw_gbps": effective_bw_gbps(tok_s, concurrency, weight_gib,
                                          ctx_tokens, kv_kib_per_token),
+        "cache_hit_rate": cache_hit_rate,
     }
     for name, xs in (("ttft", ttft), ("tpot", tpot), ("e2e", e2e)):
         for k, v in pcts(xs).items():

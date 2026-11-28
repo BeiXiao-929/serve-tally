@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **这是什么** | 在单张 8 GB 卡上测清 prefill 和 decode 各被什么卡住，以及 batch 加大后瓶颈几点换人 |
-| **现在到哪一步** | P0 跑通（账算得对、工具能跑）；**没有吞吐数字，服务还没起过** |
+| **现在到哪一步** | P0 跑通（账算得对、引擎参数逐个核对过、工具能跑）；**本仓库当前交付 = KV 预算 + 启动命令 + 结果 schema，吞吐数据要等 P1**，服务还没起过 |
 | **最值得看的数字** | KV 预算：8 GiB 卡上 Qwen3-0.6B 可容 **47,579 token**（规划 35,684） |
 | **怎么复现** | `make p0`（不需要 GPU 服务）→ `make budget`（纯 CPU） |
 
@@ -24,14 +24,14 @@
 ## 当前交付 / 待真机
 
 **已经有的（本机可验证，不需要 GPU 服务）**：仓库骨架、环境指纹、KV 预算、smi 能力探测、
-单请求冒烟、并发压测器与矩阵扫描器、指标探测；30 个纯 CPU 测试 + 一个假 SSE 服务的端到端自检。
+单请求冒烟、并发压测器与矩阵扫描器、指标探测、引擎参数核对；110 个纯 CPU 测试 + 一个假 SSE 服务的端到端自检。
 `make p0` 一条命令跑完，产物落在 `results/`。
 
 **还等的（8 GB 卡 + 一个能起服务的环境）**：
 
 | 阶段 | 一条命令 | 完成标准 |
 |---|---|---|
-| P1 | `make load CONC=1,2,4,8`，再跑一遍 `PROD=1` | 两条并发曲线都进 `results/loadsum_*.csv`，基线 CSV 与生产 CSV 分开留档 |
+| P1 | `make load CONC=1,2,4,8`，按 2×2 各跑一遍（`PROD=0` / `CACHE=on GRAPH=off` / `CACHE=off GRAPH=on` / `PROD=1`），`cold` 与 `shared` 两种负载各一轮 | 每条并发曲线都进 `results/loadsum_*.csv`，四套配置分开留档；`cache_hit_rate` 有数 |
 | P2 | `make matrix PROD=1` | 网格里每格都有 `ok / oom / rejected / skipped_budget / conn`，没有空缺 |
 | P3 | 回填 README | 与 decode-tally 的 135 GB/s、train-tally 的 MFU 账本对得上，对不上的部分写明原因 |
 
@@ -81,15 +81,18 @@ uv pip install "sglang[all]"     # 或 pip install vllm
 pip install -r requirements.txt
 
 # ① 自检：纯 CPU，不需要 GPU 服务
-make p0                       # lint + 30 个纯 CPU 测试 + env + probe + budget
+make p0                       # lint + 110 个纯 CPU 测试 + env + probe + budget
 make test                     # 只跑 pytest
+make check-flags              # 引擎没装 → SKIP 且 exit 0；装了 → 逐个核对参数名
 
 # ② 无卡可跑：只读 results/*.csv，没有数据就画「no data」
 make plots                    # results/fig_{load,matrix,bw,ttft,overview}.png
 make fill                     # 从 CSV 重新生成 README 的 AUTO 块
 make report                   # plots + fill，并打印 FILL_REPORT
 
-# ③ 需卡：一个终端起服务，另一个压测
+# ③ 需卡：先锁版本并核参数，再一个终端起服务、另一个压测
+make check-flags REQUIRE=1    # 引擎装了就必须全部核对通过，否则 exit≠0
+make pin-engine               # 核对通过后把版本写进 engines.txt
 make serve RUN=1              # 基线：cache/graph 都关（不带 RUN 只打印命令）
 make smoke                    # 单请求 TTFT/TPOT vs 预测下界
 make load CONC=1              # 并发阶梯的第一个点（确认链路通）
@@ -106,18 +109,21 @@ make metrics-watch            # 连续采样 running/queue → 时间序列
 [kv ] Qwen3-0.6B 每 token 112.0 KiB，预算 5.082 GiB ⇒ 可容 47579 token，规划 35684
 [cap] ctx=2048 ⇒ 预算内最多 17 路并发；--max-seqs 8 OK
 [预] decode 的 TPOT 下界 = 权重 1.12 GiB ÷ 272.0 GB/s ≈ 4.41 ms/token
+[flag] sglang 0.4.9  --help 已读到
 [cmd] python -m sglang.launch_server --model-path ... --context-length 2048 \
       --max-running-requests 8 --mem-fraction-static 0.85 --disable-radix-cache
 ```
 
-### 两套配置：基线 vs 生产
+### 两套配置：基线 vs 生产（要归因就得跑满 2×2）
 
-`CACHE` / `GRAPH` 两个开关决定这一轮测的是哪套环境，**两套都要留档**：
+`CACHE` / `GRAPH` 两个开关决定这一轮测的是哪套环境，**四个格子都要留档**：
 
 | 配置 | 开关 | 引擎参数（两个引擎的写法是反的） | 指标会怎么变 | 用途 |
 |---|---|---|---|---|
 | 基线 | `PROD=0`（默认） | sglang `--disable-radix-cache --disable-cuda-graph`<br>vllm `--no-enable-prefix-caching --enforce-eager` | TPOT 含每步 launch 开销；重复 prompt 的 TTFT 不被缓存污染 | P0 检查 2：量级对不对 |
-| 生产 | `PROD=1` | 不加上述参数 | TPOT 降低（发射被 graph 吃掉）；重复 prompt 的 TTFT 大降 | P1 对照：真实系统的剩余空间 |
+| 只开 graph | `CACHE=off GRAPH=on` | 去掉 graph 的关闭项，加 `--cuda-graph-max-bs <max-seqs>`<br>（vllm：`--cuda-graph-sizes`） | TPOT 降，TTFT 基本不动 | P1 归因：**发射**值多少 |
+| 只开缓存 | `CACHE=on GRAPH=off` | 去掉 cache 的关闭项 | 重复 prompt 的 TTFT 降，TPOT 不动 | P1 归因：**前缀复用**值多少 |
+| 生产 | `PROD=1` | 两者都开 | 上面两项叠加 | P1：真实系统的剩余空间 |
 
 三条纪律：
 
@@ -127,6 +133,37 @@ make metrics-watch            # 连续采样 running/queue → 时间序列
    `make_prompt()` 已把 nonce 放在最前面。手工压测踩同一个坑，TTFT 会变成「缓存命中后的时间」。
 3. **预热不算结果。** CUDA Graph 的第一张图是捕获出来的、Triton kernel 要编译，
    `--warmup 1`（默认）就是为这两件事留的，否则 TTFT 被抬高，而且每轮抬高的幅度还不一样。
+
+> **graph 开时必须写死 capture 上限。** 只写「关/开 CUDA Graph」不够：SGLang 还有
+> `--cuda-graph-max-bs`（新版叫 `--cuda-graph-max-bs-decode`）控制图捕获的最大 batch。
+> 不显式指定，它就跟引擎默认走；并发阶梯加到高档位后，超出捕获范围的 batch 会**回落到 eager**，
+> 于是同一列 TPOT 里混了两种执行路径——这不再是「发射被 graph 吃掉」这一个变量。
+> `make serve GRAPH=on` 现在会把上限写成 `--max-seqs`，即这一轮能跑到的最大 batch。
+
+### 归因需要两种负载，别只跑一种
+
+| 负载 | 怎么造 | 命中率 | 能回答什么 |
+|---|---|---|---|
+| `cold`（默认） | 每请求唯一 nonce，放在最前 | 恒 0 | graph 的净收益；两套配置的 TTFT 差异只能来自 graph |
+| `shared` | 整批共用一段长前缀，只有尾巴不同（`make load PROMPT_MODE=shared`） | 接近 1 | 前缀缓存到底省了多少 TTFT |
+
+只跑 `cold` 会得出「前缀缓存没有收益」——unique nonce 让它注定命中不了；
+只跑 `shared` 又会让两笔收益混在一起。`loadsum` 的 `cache_hit_rate` 列就是用来证明
+「这一轮确实命中了」，它取不到时写 `__FILL__`，**不写 0**。
+
+### 参数名的出处：`engines.txt` + `make check-flags`
+
+README 里写的 `--disable-radix-cache`、`--disable-cuda-graph` 都会过时。SGLang 已经把
+`--disable-cuda-graph` 拆成按 phase 的开关（`--disable-decode-cuda-graph` 等），capture 上限也带了
+`-decode` 后缀。名字对不上有两种后果：
+
+- 引擎启动失败 → 立刻知道，改一下就好；
+- 参数被静默忽略 → **你以为测的是基线，其实测的是生产配置**，整轮数据作废且看不出来。
+
+所以参数名不写在文档里当真理，写进 `serving/flags.py` 的**候选表**，由机器对着真实的
+`--help` 挑：`make check-flags` 逐个核对、把结果落 `results/engine_flags_*.csv`，
+`make pin-engine` 把核对通过的版本写进 `engines.txt`。之后每份 CSV 的 `engine_pin` 字段
+就是锁定的版本；这一列为空 = 没锁版本，那份数据换台机器复现不出来。
 
 ### 结果契约：`loadsum` 的列
 
@@ -142,13 +179,17 @@ make metrics-watch            # 连续采样 running/queue → 时间序列
 | `e2e_p50/p90/p99_ms` | 端到端：排队 + prefill + decode |
 | `tok_s` / `goodput_rps` | 吞吐；以及**通过 SLO 的请求数/秒** |
 | `eff_bw_gbps` | 聚合有效带宽 = tok/s × (权重/B + ctx·KV) |
+| `cache_hit_rate` | 本轮前缀命中率，从 `/metrics` 前后两次快照**差分**得到 |
 | `config` | `cache=?,graph=?`——基线与生产两套不许混统计 |
+| `prompt_mode` | `cold`（唯一 nonce）/ `shared`（共用前缀）——两列不同负载不可比 |
 
-改它 = 改全仓库：矩阵与图都从这套列生成。三条口径写死在代码里：
+改它 = 改全仓库：矩阵与图都从这套列生成。四条口径写死在代码里：
 
 1. **TTFT 含排队**。不另造「纯 prefill 时间」：用 `c=1` 那行当基线，看高并发下的放大倍数，这个倍数就是排队成本。
 2. **goodput 必须先有 SLO**。默认 `TTFT ≤ 1000 ms 且 TPOT ≤ 50 ms`，阈值写进 CSV——没有阈值的 goodput 没有意义。
 3. **`eff_bw` 看形状，不看单点**：还没榨干带宽时随 batch 上升，饱和后走平，掉头说明瓶颈换人了（算力 / 调度空转 / KV 碎片）。
+4. **`cache_hit_rate` 缺了就是 `__FILL__`，不是 0。** 0 表示「查过、这一轮一次都没命中」；
+   拿不到 `/metrics` 时写 0，会让「缓存的收益」凭空多出一份解释。
 
 > 矩阵扫描、假服务输出长什么样、`matrix` 的五种格子状态、`/metrics` 探测结果的格式，
 > 都在 [benchmarks/README.md](benchmarks/README.md)。主 README 只放契约。
@@ -173,11 +214,21 @@ make metrics-watch            # 连续采样 running/queue → 时间序列
 ### P0 检查 2：TPOT 量级自检（`make smoke`）
 
 decode 单步必须至少把权重读一遍，所以 `TPOT ≥ 权重 ÷ 带宽`（本机 ≈ 4.41 ms）。
+分母是 `common/env.py` 的规格表 `peak_bw_gbps`（RTX 4060 Laptop = 272 GB/s），
+**不是实测值**——`make probe` 决定这台机器能不能测利用率，测不到就只走 L3 反推。
+规格表里没有这张卡时不预测、直接报错，不拿相近型号顶上。
+
 `make smoke` 会打印 `实测 / 下界` 的比值：
 
 - `ratio ∈ [0.6, 2.0]` → 量级对得上，服务在快路径上
 - `ratio > 2` → eager 没关 / 精度不对 / 有别的进程占卡 / 在排队，**先修再往下**
 - `ratio < 1` → 权重比假设的小，或者 KV/权重被缓存了，要查
+
+**这一步还要证一件事：服务端真是你声称的那套配置。** `config` 列是客户端自称的，
+客户端探不到服务端启了哪些开关。所以 `--cache on` / `--graph on` 时必须拿得到 `/metrics`
+（`--require-metrics auto` 默认就这么做），拿不到直接非 0 退出——否则这一轮的 TPOT
+归不到任何配置上，写进表里只是自说自话。另外，`cold` 负载的命中率必须接近 0：
+声称开了缓存却读到 >0.5，说明 nonce 没起作用，那一轮 TTFT 不可用。
 
 这一步放在 P0 而不是 P2：如果量级就不对，后面 batch 扫描全是白测。
 
@@ -239,18 +290,36 @@ P2：prompt × batch 网格
 
 ```
 serve-tally/
-├── common/              # 环境指纹、CSV 落盘、KV 预算、统计、序列、prompt 构造（不 import 引擎）
-├── serving/             # 按预算拼启动命令 + OpenAI 兼容流式客户端
+├── common/              # 环境指纹、CSV 落盘、KV 预算、统计、/metrics 取值、prompt 构造（不 import 引擎）
+├── serving/             # 启动命令编排、引擎参数表与核对（flags.py）、流式客户端
 ├── benchmarks/          # smoke / loadgen / matrix / runner / plot / 测试（详见其 README）
 ├── tools/               # probe_smi（检查 1）、metrics_probe、fill_tables、lint_eol
+├── engines.txt          # 锁定的引擎版本（make pin-engine 写入；CSV 头里的 engine_pin 来自它）
 ├── conftest.py          # 假 SSE 服务：端到端自检不用 GPU、不用装引擎
 ├── docs/                # p0-checklist
 └── results/             # 只提交 CSV 与 PNG；没测的写 __FILL__ 并写明原因
 ```
 
 依赖方向单向：`serving / benchmarks → common`；`common` 不 import 任何引擎。
+换 `--help` 里读参数这件事单独收在 `serving/flags.py`，`launch.py` 只做编排——
+这样引擎改名时改一处，而不是散在命令拼装里。
 每个模块的具体职责见 [benchmarks/README.md](benchmarks/README.md) 与
 [docs/p0-checklist.md](docs/p0-checklist.md)。
+
+---
+
+## 引擎选择：为什么这里用 SGLang，kernel 仓库用 vLLM
+
+两个仓库引擎不同不是随手选的，它们要验的问题不一样：
+
+| | [decode-tally](https://github.com/BeiXiao-929/decode-tally) | serve-tally（本仓库） |
+|---|---|---|
+| 引擎 | vLLM（CUDA Graph 内挂 custom op） | SGLang |
+| 要验的问题 | 一个融合 kernel 在**真实执行路径里**还剩多少收益 | **服务层**的瓶颈随并发怎么迁移 |
+| 为什么是这个 | 需要成熟的 custom op 注册与 CUDA Graph 重放路径，能干净地 A/B 同一个算子的两版 | 需要 RadixAttention 前缀缓存、按 phase 的 CUDA Graph 开关、`/metrics` 的 running/queue——这些正是要测的自变量 |
+
+所以这里不把「vLLM vs SGLang 谁快」当结论：引擎不是被测对象，是**测量装置**。
+两个仓库的数字不可直接横比，能对上的是口径——见下面「跨仓库口径」那节。
 
 ---
 
@@ -259,6 +328,10 @@ serve-tally/
 - **不做什么**：多卡/TP 实测、PD 分离、EP、量化算法本身、训练侧。8 GB 单卡上做不出可解释的结论。
 - **引擎不是被测对象**：结论一律带「8 GB 4060 Laptop / batch N / out 128 / 引擎版本」，
   不写成「vLLM 的吞吐是多少」。
+- **SGLang 的缓存命中率随上下文漂**：RadixAttention 的命中率取决于 nonce 位置、system prompt
+  是否固定、以及上一轮留在 radix tree 里的前缀。所以「开了缓存」不是一个工况而是**一族工况**：
+  报 TTFT 时必须同时给出 `cache_hit_rate` 与 `prompt_mode`，否则同一个 `config=on` 下的两个数
+  可以差好几倍，而看的人会以为是噪声。这也是为什么 `cold` 与 `shared` 两种负载要分开跑。
 - **单请求的 TTFT 不代表线上**：P0 只测 batch=1 的量级；排队与尾延迟在 P2 用并发扫描做。
 - **prompt 长度是近似**：P0 用重复短语凑长度，真正的 token 数以服务端 usage 为准（P2 换精确构造）。
 
@@ -271,7 +344,9 @@ serve-tally/
 | 文档 | 讲什么 |
 |---|---|
 | [docs/p0-checklist.md](docs/p0-checklist.md) | P0 的逐项凭证：环境、预算、探测、冒烟，哪一条不过怎么排查 |
-| [benchmarks/README.md](benchmarks/README.md) | 压测器与矩阵扫描的输入输出、五种格子状态、假服务自检、`/metrics` 探测格式 |
+| [benchmarks/README.md](benchmarks/README.md) | 压测器与矩阵扫描的输入输出、五种格子状态、`cold`/`shared` 两种负载、假服务自检、`/metrics` 探测格式 |
+| [serving/flags.py](serving/flags.py) | 引擎参数的候选表与核对逻辑：每个开关写「为什么需要它」，改名时只改这一处 |
+| [engines.txt](engines.txt) | 锁定的引擎版本；改版本 = 改这里 + 重跑 `make check-flags` |
 
 ## 参考
 

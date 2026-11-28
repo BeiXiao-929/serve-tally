@@ -24,100 +24,32 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import re
 import sys
 import time
-import urllib.error
-import urllib.request
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from common import env as envmod
 from common import io
+from common import metrics as _metrics
 
-# 四类：P1/P2 各需要其中两类
-CATEGORIES: List[Tuple[str, str]] = [
-    ("scheduling", r"(running|pending|queue|queued|waiting|num_reqs|batch_size|max_num)"),
-    ("kv_cache", r"(cache|kv|prefix|hit)"),
-    ("latency", r"(ttft|time_to_first|e2e|latency|itl|tpot|inter_token|duration)"),
-    ("tokens", r"(tokens|throughput|prompt_tokens|generation_tokens)"),
-]
-
-CAT_DESC = {
-    "scheduling": "并发/调度（P1：batch 随时间怎么变）",
-    "kv_cache": "KV 缓存（P1：显存压力、前缀命中）",
-    "latency": "时序（P2：与客户端测的 TTFT/TPOT 对账）",
-    "tokens": "吞吐计数（P2：服务端看到的 token 总数）",
-}
-
-LINE_RE = re.compile(r"^(?P<name>[a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{(?P<labels>[^}]*)\})?\s+(?P<value>\S+)")
-TYPE_RE = re.compile(r"^#\s*TYPE\s+(?P<name>\S+)\s+(?P<type>\S+)")
-SUFFIX = ("_bucket", "_sum", "_count", "_total")
-
-
-def family(name: str) -> str:
-    for s in SUFFIX:
-        if name.endswith(s) and name != s:
-            return name[: -len(s)]
-    return name
-
-
-def parse_prometheus(text: str) -> List[Dict[str, object]]:
-    """解析 Prometheus 文本格式，返回 [{name, family, labels, value, type}]。"""
-    types: Dict[str, str] = {}
-    out: List[Dict[str, object]] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.startswith("#"):
-            m = TYPE_RE.match(line)
-            if m:
-                types[m.group("name")] = m.group("type")
-                types.setdefault(family(m.group("name")), m.group("type"))
-            continue
-        m = LINE_RE.match(line)
-        if not m:
-            continue
-        name = m.group("name")
-        labels = m.group("labels") or ""
-        try:
-            value = float(m.group("value"))
-        except ValueError:
-            continue          # NaN / +Inf 之类，不参与统计
-        fam = family(name)
-        # `# TYPE x_total counter` 是常见写法，而 family 把 _total 去掉了：
-        # 只按 family 查会得到 untyped，下游按类型过滤 counter 时就会漏掉
-        out.append({"name": name, "family": fam, "labels": labels, "value": value,
-                    "type": types.get(name) or types.get(fam, "untyped")})
-    return out
-
-
-def categorize(series: List[Dict[str, object]]) -> Dict[str, List[Dict[str, object]]]:
-    buckets: Dict[str, List[Dict[str, object]]] = {c: [] for c, _ in CATEGORIES}
-    buckets["other"] = []
-    for s in series:
-        for cat, pat in CATEGORIES:
-            if re.search(pat, str(s["family"]), re.I):
-                buckets[cat].append(s)
-                break
-        else:
-            buckets["other"].append(s)
-    return buckets
+# 解析、归类、抓取都住在 common/metrics.py：`loadgen` / `matrix` 每轮也要取命中率，
+# 那属于「机器每轮都要的 3–4 个数」，不该让 common 反向 import tools。
+# 这里保留同名符号，是因为调用方与测试都是按 `mp.parse_prometheus` 写的。
+CATEGORIES = _metrics.CATEGORIES
+CAT_DESC = _metrics.CAT_DESC
+family = _metrics.family
+parse_prometheus = _metrics.parse_prometheus
+categorize = _metrics.categorize
 
 
 def fetch(base_url: str, timeout: float = 10.0) -> Optional[str]:
-    url = base_url.rstrip("/") + "/metrics"
-    try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:
-            return resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        print(f"[ERROR] {url} → HTTP {exc.code}。"
-              f"sglang 需要启动时加 `--enable-metrics`（本仓库 make serve METRICS=on）。",
+    text = _metrics.fetch(base_url, timeout=timeout)
+    if text is None:
+        print("[ERROR] 上面那条来自 common.metrics；排查顺序："
+              "① 服务起了没（make serve）② sglang 有没有加 --enable-metrics",
               file=sys.stderr)
-    except urllib.error.URLError as exc:
-        print(f"[ERROR] {url} → {exc}。服务没起？先 make serve。", file=sys.stderr)
-    return None
+    return text
 
 
 def family_rows(series: List[Dict[str, object]]) -> List[Dict[str, object]]:

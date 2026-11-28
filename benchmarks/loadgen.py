@@ -31,6 +31,7 @@ from typing import Dict, List, Optional
 from benchmarks.runner import dominant_status, first_error, run_level
 from common import env as envmod
 from common import io, kv_budget, stats
+from common import metrics as mmetrics
 from common.workload import make_prompt
 from serving.client import stream_chat, wait_ready
 
@@ -49,6 +50,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="每个并发级的预热轮数（不记录）：graph 捕获 / kernel 编译")
     ap.add_argument("--cache", choices=["on", "off"], default="off")
     ap.add_argument("--graph", choices=["on", "off"], default="off")
+    ap.add_argument("--prompt-mode", choices=["cold", "shared"], default="cold",
+                    help="cold=每请求唯一前缀（命中率恒 0，测 graph 的净收益）；"
+                         "shared=整批共用长前缀（有命中，测缓存的收益）")
     ap.add_argument("--slo-ttft", type=float, default=1000.0, help="goodput 的 TTFT 阈值 ms")
     ap.add_argument("--slo-tpot", type=float, default=50.0, help="goodput 的 TPOT 阈值 ms")
     ap.add_argument("--gpu-mem", type=float, default=8.0)
@@ -102,12 +106,20 @@ def main(argv: Optional[List[str]] = None) -> int:
                             make_prompt(args.prompt_len, nonce=f"warm-{c}-{w}"), 8)
             except Exception:
                 pass                                  # 预热失败不影响正式测量
+        # 每级前后各抓一次 /metrics：命中率只能用**差分**算，
+        # 累计值会把这一级的信号淹在开机以来的平均值里。
+        snap0 = mmetrics.snapshot(args.base_url)
         rows, wall = run_level(args.base_url, args.model, c, args.requests,
-                               args.prompt_len, args.out_len, tag)
+                               args.prompt_len, args.out_len, tag,
+                               prompt_mode=args.prompt_mode,
+                               shared_nonce=f"{tag}-sys")
+        snap1 = mmetrics.snapshot(args.base_url)
+        hit = mmetrics.hit_rate(snap0, snap1)
         agg = stats.aggregate(rows, wall, c, w_gib, ctx_tokens, kv_kib,
-                              args.slo_ttft, args.slo_tpot)
+                              args.slo_ttft, args.slo_tpot, cache_hit_rate=hit)
         agg.update({"config": cfg, "prompt_tokens_approx": args.prompt_len,
                     "out_len": args.out_len, "model": args.model,
+                    "prompt_mode": args.prompt_mode,
                     "status": dominant_status(rows),
                     "note": first_error(rows)})
         summary.append(agg)
@@ -116,7 +128,10 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"TTFT p50/p90={agg['ttft_p50_ms']}/{agg['ttft_p90_ms']} ms  "
               f"TPOT p50={agg['tpot_p50_ms']} ms  "
               f"{agg['tok_s']} tok/s  goodput={agg['goodput_rps']}/s  "
-              f"B_eff={agg['eff_bw_gbps']} GB/s")
+              f"B_eff={agg['eff_bw_gbps']} GB/s  hit={hit if hit is not None else 'N/A'}")
+        if hit is None and args.prompt_mode == "shared":
+            print("       [WARN] 这一轮是 shared 负载但拿不到 cache_hit_rate："
+                  "「缓存的收益」这一项无法证实——先 make metrics 看 /metrics 有没有命中率指标。")
         bw = info.get("peak_bw_gbps")
         if bw and isinstance(agg["eff_bw_gbps"], (int, float)) and agg["eff_bw_gbps"] > bw * 1.05:
             agg["note"] = (f"{agg['note']}; " if agg.get("note") else "") + "eff_bw>peak"
@@ -127,11 +142,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                             extra_meta={"prompt_len_approx": args.prompt_len,
                                         "out_len": args.out_len,
                                         "cache": args.cache, "graph": args.graph,
+                                        "prompt_mode": args.prompt_mode,
                                         "requests_per_level": args.requests})
     sum_path = io.write_csv(io.result_path("loadsum", args.out), summary, info,
                             extra_meta={"prompt_len_approx": args.prompt_len,
                                         "out_len": args.out_len,
                                         "cache": args.cache, "graph": args.graph,
+                                        "prompt_mode": args.prompt_mode,
                                         "slo_ttft_ms": args.slo_ttft,
                                         "slo_tpot_ms": args.slo_tpot})
     print(f"\n写出 {per_path}\n     {sum_path}")

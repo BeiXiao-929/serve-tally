@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from common import io, stats
-from common.workload import make_prompt
+from common.workload import make_prompt, make_shared_prompt
 
 FILL = io.FILL
 
@@ -16,6 +16,7 @@ FILL = io.FILL
 SUMMARY_KEYS = {
     "concurrency", "requests", "ok", "err", "wall_s", "n_tokens",
     "tok_s", "goodput_rps", "slo_ttft_ms", "slo_tpot_ms", "eff_bw_gbps",
+    "cache_hit_rate",
     "ttft_p50_ms", "ttft_p90_ms", "ttft_p99_ms",
     "tpot_p50_ms", "tpot_p90_ms", "tpot_p99_ms",
     "e2e_p50_ms", "e2e_p90_ms", "e2e_p99_ms",
@@ -110,6 +111,21 @@ def test_aggregate_all_failed_is_safe():
     assert agg["goodput_rps"] == 0.0
 
 
+def test_cache_hit_rate_defaults_to_fill_not_zero():
+    """取不到命中率必须是 __FILL__。写 0 等于宣称「查过、这一轮没命中」。"""
+    agg = stats.aggregate([row()], wall_s=1.0, concurrency=1, weight_gib=1.12,
+                          ctx_tokens=256, kv_kib_per_token=112.0,
+                          slo_ttft_ms=1000, slo_tpot_ms=50)
+    assert agg["cache_hit_rate"] == FILL
+
+
+def test_cache_hit_rate_is_kept_verbatim():
+    agg = stats.aggregate([row()], wall_s=1.0, concurrency=4, weight_gib=1.12,
+                          ctx_tokens=256, kv_kib_per_token=112.0,
+                          slo_ttft_ms=1000, slo_tpot_ms=50, cache_hit_rate=0.0)
+    assert agg["cache_hit_rate"] == 0.0, "真实的 0 要能保留，别和「不知道」混成一个值"
+
+
 def test_make_prompt_nonce_at_front():
     """nonce 必须在开头：放尾部仍会命中前缀缓存。"""
     p = make_prompt(128, nonce="run3")
@@ -120,3 +136,14 @@ def test_make_prompt_length_roughly_tracks_request():
     short = len(make_prompt(128))
     long = len(make_prompt(1024))
     assert long > short * 4
+
+
+def test_shared_prompt_keeps_prefix_and_varies_tail():
+    """shared 负载：同一批的前缀必须逐字相同（否则缓存命中不了），尾巴必须不同。"""
+    a = make_shared_prompt(512, shared_nonce="run1-sys", tail="c1-r0")
+    b = make_shared_prompt(512, shared_nonce="run1-sys", tail="c1-r1")
+    assert a != b
+    assert a.rsplit(" <req id=", 1)[0] == b.rsplit(" <req id=", 1)[0]
+    # 换一轮就换 shared_nonce，批次之间不能互相命中
+    c = make_shared_prompt(512, shared_nonce="run2-sys", tail="c1-r0")
+    assert c.rsplit(" <req id=", 1)[0] != a.rsplit(" <req id=", 1)[0]

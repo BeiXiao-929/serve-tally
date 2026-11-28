@@ -11,6 +11,12 @@
 #   source ~/.venvs/serving/bin/activate
 #   uv pip install "sglang[all]"      # 或 pip install vllm
 #   pip install -r requirements.txt
+#
+# 引擎版本必须锁进 engines.txt，不能像上面这样装「最新版」就跑：
+#   make check-flags REQUIRE=1   # 逐个核对参数名是否存在于这个版本
+#   make pin-engine              # 通过后写进 engines.txt（sglang==x.y.z）
+# 原因：引擎改过 --disable-cuda-graph / --cuda-graph-max-bs 的名字，
+# 名字对不上时参数会被静默忽略，于是「基线」悄悄变成「生产配置」，数据作废且看不出来。
 # =============================================================================
 
 pytest==8.3.3

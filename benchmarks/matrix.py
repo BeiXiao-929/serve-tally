@@ -33,6 +33,7 @@ from benchmarks.runner import (dominant_status, empty_summary, first_error,
                                run_level)
 from common import env as envmod
 from common import io, kv_budget, stats
+from common import metrics as mmetrics
 from common.workload import make_prompt
 from serving.client import stream_chat, wait_ready
 
@@ -131,11 +132,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 summary.append(row)
                 continue
 
+            snap0 = mmetrics.snapshot(args.base_url)
             reqs, wall = cell(args.base_url, args.model, p, args.out_len, b,
                               args.requests, args.warmup, tag)
+            snap1 = mmetrics.snapshot(args.base_url)
             ctx = p + args.out_len
             agg = stats.aggregate(reqs, wall, b, w_gib, ctx, kv_kib,
-                                  args.slo_ttft, args.slo_tpot)
+                                  args.slo_ttft, args.slo_tpot,
+                                  cache_hit_rate=mmetrics.hit_rate(snap0, snap1))
             agg.update(base_meta)
             agg["status"] = dominant_status(reqs)
             agg["note"] = first_error(reqs)

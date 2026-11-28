@@ -15,6 +15,15 @@ decode 单步必须至少把权重读一遍，所以
 每行都带 `config=cache=?,graph=?` 列：基线与生产两套配置的 TPOT **不能混着比**。
 生产配置（graph on）的 TPOT 会更低，因为它把每步的 launch 开销消掉了——
 这正是 P1 要量化的那一项，所以两轮都要留档。
+
+但 `config` 列是**客户端自称**的：客户端探不到服务端真实启了哪些开关。
+所以这里额外做一道能查的：
+
+- 从 `/metrics` 读一次命中率写进每一行（`cache_hit_rate`）。
+  cold 负载（nonce 在开头）下这个数必须接近 0；如果 `--cache on` 却读到 >0.5，
+  说明 nonce 没起作用、TTFT 已经是「命中后的时间」，这一轮的 TTFT 不可用。
+- `--cache on` / `--graph on` 时**必须**拿得到 `/metrics`，拿不到直接非 0 退出：
+  否则「服务端确实是生产配置」这句话没有任何证据，CSV 里那列就是自说自话。
 """
 from __future__ import annotations
 
@@ -23,6 +32,7 @@ from typing import Dict, List, Optional
 
 from common import env as envmod
 from common import io, kv_budget
+from common import metrics as mmetrics
 from common.workload import make_prompt          # 与 loadgen 共用同一套 prompt 构造
 from serving.client import stream_chat, wait_ready
 
@@ -50,6 +60,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="服务端前缀缓存状态（只用于记录，客户端无法探测）")
     ap.add_argument("--graph", choices=["on", "off"], default="off",
                     help="服务端 CUDA Graph 状态（只用于记录）")
+    ap.add_argument("--require-metrics", choices=["auto", "on", "off"], default="auto",
+                    help="auto=声称 cache/graph 开启时必须拿得到 /metrics；"
+                         "on=总是要求；off=不要求（此时 config 列纯属自称）")
     ap.add_argument("--wait", type=float, default=0.0,
                     help="等服务的秒数（0=不等）；刚 make serve 起来时建议给 60")
     ap.add_argument("--gpu-mem", type=float, default=8.0)
@@ -66,7 +79,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     cfg = f"cache={args.cache},graph={args.graph}"
     rows: List[Dict[str, object]] = []
     print(f"[env] gpu={info.get('gpu')} bw={bw} engine={info.get('engine')}"
-          f"/{info.get('engine_version')}")
+          f"/{info.get('engine_version')} pin={info.get('engine_pin') or '(未锁版本)'}")
     print(f"[cfg] {cfg}"
           f"{'（生产配置）' if args.cache == 'on' and args.graph == 'on' else '（基线/混合）'}"
           f"  warmup={args.warmup}")
@@ -80,6 +93,24 @@ def main(argv: Optional[List[str]] = None) -> int:
                   f"        先 make serve（另一个终端），或把 --wait 调大", flush=True)
             return 1
         print(" ok")
+
+    # 声称开了 cache / graph 时，必须有服务端证据。没有就停——
+    # 继续跑只会得到一份「config 列自说自话」的 CSV，而 TSV 里那列是要被引用的。
+    strict = (args.require_metrics == "on"
+              or (args.require_metrics == "auto"
+                  and (args.cache == "on" or args.graph == "on")))
+    snap0 = mmetrics.snapshot(args.base_url)
+    if snap0 is None:
+        if strict:
+            print(f"\n[ERROR] 拿不到 {args.base_url}/metrics，但这一轮声称 "
+                  f"cache={args.cache} graph={args.graph}：\n"
+                  f"        「服务端真是这套配置」没有任何证据，跑出来的 TPOT 归不到具体配置上。\n"
+                  f"        先 make metrics 看 /metrics 是否 200（sglang 要 --enable-metrics），\n"
+                  f"        或用 --require-metrics off 显式接受「config 列纯属自称」。", flush=True)
+            return 2
+        print("[WARN] 拿不到 /metrics：config 列只是自称，这一轮的 cache_hit_rate 记为缺。", flush=True)
+    else:
+        print(f"[metrics] {mmetrics.describe(snap0)}")
 
     # 预热：不记录。CUDA Graph 的第一张图是捕获出来的，Triton kernel 要编译，
     # 把这一段的耗时算进去会把 TTFT 抬高一倍以上，且每轮都不一样。
@@ -128,12 +159,23 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"tok/s={row['tok_s']}  eff_bw={row['eff_bw_gbps']}  "
               f"ratio={row['ratio']}  {row['verdict']}")
 
+    # 整轮结束后再抓一次 /metrics：命中率只能用差分算，不能用累计值。
+    hit = mmetrics.hit_rate(snap0, mmetrics.snapshot(args.base_url))
+    for row in rows:
+        row["cache_hit_rate"] = io.FILL if hit is None else hit
+    print(f"[hit] cache_hit_rate={'N/A（拿不到 /metrics）' if hit is None else hit}")
+    if hit is not None and args.cache == "on" and hit > 0.5:
+        print("       ⚠️ 声称开了缓存，但 cold 负载的命中率 >0.5："
+              "说明 nonce 没起作用，TTFT 已经是「命中后的时间」——这一轮 TTFT 不可用。"
+              "去查 common/workload.make_prompt 的 nonce 是否还在开头。")
+
     path = io.write_csv(io.result_path("smoke"), rows, info,
                         extra_meta={"prompt_len_approx": args.prompt_len,
                                     "out_len": args.out_len,
                                     "repeats": args.repeats,
                                     "warmup": args.warmup,
-                                    "cache": args.cache, "graph": args.graph})
+                                    "cache": args.cache, "graph": args.graph,
+                                    "metrics_ok": snap0 is not None})
     print(f"\n写出 {path}")
 
     verdicts = [r["verdict"] for r in rows]
