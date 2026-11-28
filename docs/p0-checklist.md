@@ -60,7 +60,7 @@ make serve RUN=1        # 基线配置（cache/graph 都关），另一个终端
 # 看到 "Uvicorn running on http://127.0.0.1:30000" / "The server is fired up and ready"
 ```
 
-P0 只跑**基线**：门 B 要判的是「TPOT 与权重÷带宽是否同量级」，把 graph 和缓存关掉才看得清。
+P0 只跑**基线**：P0 检查 2 要判的是「TPOT 与权重÷带宽是否同量级」，把 graph 和缓存关掉才看得清。
 生产配置（`make serve RUN=1 PROD=1`）留到 P1——那时比的正是「引擎替你做掉了多少」。
 
 ```bash
@@ -71,7 +71,7 @@ curl -s http://127.0.0.1:30000/v1/models | head -c 300
 **不过 OOM**：把 `--max-seqs` 降到 1、`--context-length` 降到 1024 再试；
 仍 OOM 说明 overhead 估小了，把 `--overhead` 调到 1.0 重算预算（这一步的结论要回写 README）。
 
-## 5. 单请求冒烟（这是凭证 3，门 B）
+## 5. 单请求冒烟（这是凭证 3，P0 检查 2：`make smoke`）
 
 ```bash
 make smoke
@@ -80,7 +80,7 @@ make smoke
 **过**：三次 `verdict=PASS`（`ratio` 在 0.6–2.0），`eff_bw_gbps` 在 100–270 之间，
 且 CSV 的 `config` 列写着 `cache=off,graph=off`（与 `make serve` 的参数一致——客户端探不到服务端配置，
 记错了这份数据就作废）。
-**不过**：按 README「门 B」的三条分支排查（eager、dtype、占卡、排队），修完重跑。
+**不过**：按 README「P0 检查 2」的三条分支排查（eager、dtype、占卡、排队），修完重跑。
 
 **这一份 `results/smoke_*.csv` 就是「服务在快路径上」的唯一证据**，务必提交。
 
@@ -118,7 +118,7 @@ git commit -m "feat(P0): 环境指纹 + smi 能力 + 单请求冒烟，服务进
 
 | 现象 | 处理 |
 |---|---|
-| `flash-attn` 编译 > 40 min / 失败 | 用官方预编 wheel（按 torch/cuda/abi 选），或先退回不用 flash-attn 的路径把门 A/B 跑通，README 里注明「本阶段未启用 FA」 |
+| `flash-attn` 编译 > 40 min / 失败 | 用官方预编 wheel（按 torch/cuda/abi 选），或先退回不用 flash-attn 的路径把 P0 检查 1/2 跑通，README 里注明「本阶段未启用 FA」 |
 | `sglang` 装不上（依赖冲突） | 换 `vllm`：`python -m serving.launch --engine vllm`；两个引擎的参数名在 `serving/launch.py` 里已分开 |
 | 服务起来了但 TTFT 特别长 | 先确认 `--disable-radix-cache` 生效（前缀缓存会让重复 prompt 的第 2 次 TTFT 失真） |
 | `nvidia-smi` 在 WSL 里字段全不可用 | 正常。README 改成「只走 L3」，并用 `utilization.memory` 的缺失写清为什么 |
