@@ -35,7 +35,10 @@ def write_csv(path: str | Path, rows: Iterable[Dict[str, Any]],
             f.write("# " + "; ".join(f"{k}={v}" for k, v in env_info.items()) + "\n")
         if extra_meta:
             f.write("# meta " + "; ".join(f"{k}={v}" for k, v in extra_meta.items()) + "\n")
-        writer = csv.DictWriter(f, fieldnames=fieldnames, restval=FILL)
+        # csv 模块默认 lineterminator="\r\n"，与仓库全 LF 的约定冲突；
+        # newline="" 只挡住 open 的转换，挡不住 csv 自己的行尾
+        writer = csv.DictWriter(f, fieldnames=fieldnames, restval=FILL,
+                                lineterminator="\n")
         writer.writeheader()
         for r in rows:
             writer.writerow({k: r.get(k, FILL) for k in fieldnames})
