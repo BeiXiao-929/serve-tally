@@ -1,0 +1,6 @@
+# gpu_count=1; gpu=NVIDIA GeForce RTX 4060 Laptop GPU; driver=621.01; cuda=12.4; torch=2.6.0; engine=vllm; engine_version=0.8.5; engine_pin=None; model=Qwen3-0.6B; clock_sm_mhz=1890; peak_bw_gbps=272.0; peak_tflops_fp32=11.61; ridge=42.7; seed=1234; host=local; collected_at=2026-11-29T16:32:38
+# meta prompt_len_approx=128; out_len=128; repeats=3; warmup=1; cache=off; graph=off; metrics_ok=True
+run,config,prompt_tokens_approx,out_len,n_tokens,ttft_ms,tpot_ms,tok_s,eff_bw_gbps,predicted_tpot_ms,ratio,verdict,cache_hit_rate
+0,"cache=off,graph=off",128,128,128,42.141,29.243,34.2,42.1,4.521,6.47,CHECK,__FILL__
+1,"cache=off,graph=off",128,128,128,64.946,27.994,35.72,43.9,4.521,6.19,CHECK,__FILL__
+2,"cache=off,graph=off",128,128,128,71.866,25.837,38.7,47.6,4.521,5.71,CHECK,__FILL__
