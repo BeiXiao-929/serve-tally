@@ -1,25 +1,4 @@
-"""tools/metrics_probe.py —— 问引擎「你到底暴露了哪些指标」，再把要用的记下来。
-
-为什么先探测、不先写死
-----------------------
-P1 要的三类数据（并发/调度、KV 缓存、时序）在不同引擎、不同版本里的指标名**都不一样**：
-sglang 用 `sglang:num_running_reqs`，vLLM 用 `vllm:num_requests_running`；
-前缀缓存命中率一个叫 `cache_hit_rate`，另一个叫 `gpu_prefix_cache_hit_rate`。
-照着某个版本的文档写死，换一个版本就是「一个数都没有」，而且不报错——最坏的一种失败。
-
-所以这里做两件事：
-
-1. **一次性探测**（默认）：`GET /metrics` → 按「调度 / KV / 时序 / token」四类归类，
-   打印每个 family 的类型、序列数、示例标签与数值，并判断哪几类**缺失**。
-2. **连续采样**（`--watch`）：把匹配到的 gauge 每 `--interval` 秒记一行时间序列，
-   落到 `results/metrics_series_*.csv`。这就是 P1 的 `running_seqs` 曲线。
-
-口径
-----
-- 只读 `/metrics`，不改引擎代码；拿不到就是拿不到，写清楚，不猜。
-- 时间戳记 wall clock（ISO + epoch），这样能和 `loadgen` 的请求记录按时间对齐。
-- Prometheus 文本里的 `_bucket/_sum/_count` 归到同一个 family，不然一张表全是碎片。
-"""
+"""先探测引擎到底暴露哪些指标，再决定用哪个。各版本名字都不一样，不能写死。"""
 from __future__ import annotations
 
 import argparse

@@ -1,31 +1,4 @@
-"""common/metrics.py —— 从 `/metrics` 里取「有语义的几个数」，不是全量清单。
-
-为什么要这一层
---------------
-`tools/metrics_probe.py` 回答的是「引擎到底暴露了哪些指标」（人看的一次性探测）；
-这里回答的是「P1 的每一行数据要不要带上 cache 命中率」（机器每轮都要取）。
-
-两件事不能混在一起：前者要打印全量 family，后者只要 3–4 个数，且**必须在拿不到时返回
-None 而不是猜 0**——缓存命中率写成 0，等于宣称「这轮没有前缀复用」，那是编数据。
-
-为什么按正则家族名匹配
-----------------------
-同一个量在不同引擎、不同版本里的名字都不一样：
-
-    running      sglang:num_running_reqs / vllm:num_requests_running
-    cache 命中率  sglang:cache_hit_rate（gauge）
-                 vllm:gpu_prefix_cache_hit_rate（gauge）
-                 或 hits_total / queries_total 两个 counter 相除
-
-所以这里只按**后缀模式**认，认不出就 None。加新引擎 = 加一条 pattern，不改调用方。
-
-口径
-----
-- gauge 型的率取 **max**（多标签时只有一个真实值，求和会翻倍）；
-- counter 与 gauge 型的计数取 **sum**（多标签是同一份资源的分片）。
-- counter 型命中率用「两次快照的差分」，不能拿累计值——那是开机以来的平均，
-  会把这一轮的信号淹掉。
-"""
+"""从 /metrics 取 3–4 个有语义的数，不是全量清单。"""
 from __future__ import annotations
 
 import re
@@ -53,14 +26,13 @@ TYPE_RE = re.compile(r"^#\s*TYPE\s+(?P<name>\S+)\s+(?P<type>\S+)")
 SUFFIX = ("_bucket", "_sum", "_count", "_total")
 
 # ---- 语义量：键 → (正则, 聚合方式) ------------------------------------------
-# 正则作用在**完整指标名**上，且必须锚定结尾——`cache_hit_rate` 不能被
-# `cache_hit_rate_foo` 误命中。
+# 正则必须锚 $，否则 cache_hit_rate_foo 也会命中
 SEMANTIC: Dict[str, Tuple[str, str]] = {
     "running": (r"(?::|_)num_running_reqs$|(?::|_)num_requests_running$", "sum"),
     "queued": (r"(?::|_)num_queue_reqs$|(?::|_)num_requests_waiting$", "sum"),
-    # gauge 型的率：sglang / vllm 都是「当前窗口的命中率」
+    # gauge 型的率，两引擎口径都是"当前窗口"
     "cache_hit_rate": (r"(?::|_)cache_hit_rate$|(?::|_)gpu_prefix_cache_hit_rate$", "max"),
-    # counter 型：优先用这两个的差分算本轮命中率
+    # counter 型：差分才算得出本轮
     "cache_hits_total": (r"(?::|_)cache_hits_total$|(?::|_)gpu_prefix_cache_hits_total$", "sum"),
     "cache_queries_total": (r"(?::|_)cache_queries_total$|(?::|_)gpu_prefix_cache_queries_total$", "sum"),
     "gen_tokens_total": (r"(?::|_)generation_tokens_total$", "sum"),
@@ -78,7 +50,6 @@ def family(name: str) -> str:
 
 
 def parse_prometheus(text: str) -> List[Dict[str, object]]:
-    """解析 Prometheus 文本格式，返回 [{name, family, labels, value, type}]。"""
     types: Dict[str, str] = {}
     out: List[Dict[str, object]] = []
     for raw in text.splitlines():
@@ -99,10 +70,10 @@ def parse_prometheus(text: str) -> List[Dict[str, object]]:
         try:
             value = float(m.group("value"))
         except ValueError:
-            continue          # NaN / +Inf 之类，不参与统计
+            continue          # NaN / +Inf，不入统计
         fam = family(name)
-        # `# TYPE x_total counter` 是常见写法，而 family 把 _total 去掉了：
-        # 只按 family 查会得到 untyped，下游按类型过滤 counter 时就会漏掉
+        # `# TYPE x_total counter` 是常规写法，但 family 把 _total 剥了
+        # 只查 family 会拿 untyped，下游按类型过滤 counter 就漏
         out.append({"name": name, "family": fam, "labels": labels, "value": value,
                     "type": types.get(name) or types.get(fam, "untyped")})
     return out
@@ -135,18 +106,19 @@ def fetch(base_url: str, timeout: float = 10.0) -> Optional[str]:
 
 
 def totals(series: List[Dict[str, object]]) -> Dict[str, Optional[float]]:
-    """把系列折成「语义键 → 一个数」。认不出的键一律 None，不给默认值。"""
+    # 认不出的键留 None，不给默认值
     out: Dict[str, Optional[float]] = {k: None for k in SEMANTIC}
     for key, (pat, how) in SEMANTIC.items():
         vals = [float(s["value"]) for s in series if re.search(pat, str(s["name"]))]
         if not vals:
             continue
+        # gauge 型多标签只有一个真实值，求和会翻倍；counter 才是分片求和
         out[key] = round(max(vals) if how == "max" else sum(vals), 6)
     return out
 
 
 def snapshot(base_url: str, timeout: float = 3.0) -> Optional[Dict[str, object]]:
-    """抓一次快照。拿不到 `/metrics` 返回 None——调用方必须把 None 写成「缺」而不是 0。"""
+    # 拿不到返回 None，调用方写「缺」不写 0
     text = fetch(base_url, timeout=timeout)
     if text is None:
         return None
@@ -158,11 +130,8 @@ def snapshot(base_url: str, timeout: float = 3.0) -> Optional[Dict[str, object]]
 
 def hit_rate(before: Optional[Dict[str, object]],
              after: Optional[Dict[str, object]]) -> Optional[float]:
-    """这一轮的前缀缓存命中率 ∈ [0,1]。
-
-    优先级：counter 差分（精确到本轮）> gauge（引擎维护的当前值）。
-    两个都拿不到 → None。**不返回 0**：0 是「查过且没命中」，不是「不知道」。
-    """
+    # counter 差分（精确到本轮）> gauge（引擎维护值）> None
+    # 不能返回 0：0 是"查过且没命中"，不是"不知道"，写 0 等于编数据
     if not after:
         return None
     if before:
@@ -173,6 +142,7 @@ def hit_rate(before: Optional[Dict[str, object]],
             dh = float(hits2) - float(hits)    # type: ignore[arg-type]
             if dq > 0:
                 return round(max(0.0, min(1.0, dh / dq)), 4)
+    # 累计值不能直接当命中率：那是开机以来的平均，本轮信号会被淹掉
     gauge = after.get("cache_hit_rate")
     if gauge is None:
         return None
@@ -180,7 +150,6 @@ def hit_rate(before: Optional[Dict[str, object]],
 
 
 def describe(snap: Optional[Dict[str, object]]) -> str:
-    """一行摘要，给压测时的终端日志用。"""
     if not snap:
         return "metrics=N/A（拿不到 /metrics，命中率记为缺）"
     parts = []

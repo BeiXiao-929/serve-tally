@@ -1,10 +1,4 @@
-"""common/io.py —— 结果落盘（带环境头）。
-
-约定与 kernel / 账本两个仓库完全一致，三个仓库共用同一套判据：
-- CSV 前若干行 `# key=value`，正文可被 pandas 直接读（`comment="#"`）；
-- 无法测量的指标写 `__FILL__`，不写 0、不写估算——`grep __FILL__ results/` 能直接列出待回填项；
-- 所有行共享同一 fieldnames（取首行键并集，缺失键补 `__FILL__`）。
-"""
+"""结果落盘：CSV 头写 # key=value，测不到的写 __FILL__，不写 0 不写估算。"""
 from __future__ import annotations
 
 import csv

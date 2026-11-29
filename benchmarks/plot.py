@@ -1,20 +1,4 @@
-"""benchmarks/plot.py —— 出图（缺数据就画「no data」，绝不因为没跑实验而崩）。
-
-四张图对应三个问题
-------------------
-1. `fig_load.png`     并发 1→N：TPOT 与吞吐谁涨得快（P1 的主图）
-2. `fig_matrix.png`   prompt × batch 的吞吐 + OOM/超预算格子的位置（P2 的主图）
-3. `fig_bw.png`       聚合有效带宽 vs batch：上升 / 平台 / 掉头，瓶颈在哪一段
-4. `fig_ttft.png`     TTFT p50/p90 随并发的放大（排队成本）
-5. `fig_overview.png` 上面四张的 2×2 拼版（README 顶部用）
-
-两条约定（与另外两个仓库一致）
-------------------------------
-- **图内文字用英文**：matplotlib 默认字体没有中文字形，写中文会渲染成方框。
-- **不手改 PNG**：每张图都能被 `make plots` 从 `results/*.csv` 重画出来。
-
-数据准备在 `common/series.py`（不依赖 matplotlib），所以那部分能在任何环境测。
-"""
+"""出图。缺数据画 no data，不许因为没跑实验就崩。"""
 from __future__ import annotations
 
 import argparse

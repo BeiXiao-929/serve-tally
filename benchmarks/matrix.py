@@ -1,28 +1,4 @@
-"""benchmarks/matrix.py —— prompt × batch 矩阵（P2 的主工具）。
-
-要回答的问题
-------------
-「prefill 和 decode 的瓶颈分别是什么，batch 变大时瓶颈怎么迁移。」
-
-做法是**先算再测**：`common/kv_budget` 已经给出这台机器能装多少 token，
-所以矩阵不是「把 batch 从 1 试到 32」，而是「在预算允许的格子里逐格测，
-装不下的格子显式写原因」。这样得到的表里没有「空缺」，只有「有数据」和「有理由」。
-
-四种格子状态
-------------
-| status | 含义 | 后面怎么处理 |
-|---|---|---|
-| `ok` | 正常出数 | 进曲线 |
-| `oom` | 显存不够 | 同一 prompt 更大的 batch 直接跳过（`skipped_after_oom`） |
-| `rejected` | 服务端拒绝（超 max-num-seqs / 上下文超限） | 换参数能救，但本格保留证据 |
-| `skipped_budget` | 预算表就算不下，压根没试 | 写清 `need > cap`，不是漏跑 |
-
-`conn` 是例外：连不上说明服务死了，整轮立刻中止——继续跑只会产出一堆假数据。
-
-输出
-----
-`results/matrix_*.csv`：一格一行，列与 `loadsum` 同源（统计口径只有一套）。
-"""
+"""prompt × batch 二维矩阵：prefill 与 decode 的瓶颈分别在哪，batch 变大怎么迁移。"""
 from __future__ import annotations
 
 import argparse

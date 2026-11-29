@@ -1,13 +1,4 @@
-"""conftest.py —— 假 OpenAI 兼容服务（供**所有**端到端用例复用）。
-
-放在仓库根目录而不是 benchmarks/ 下：`tools/test_metrics_probe.py` 也要用它，
-而 pytest 只会把测试文件所在目录及其父级的 conftest 加载进来。
-
-
-只有这样才能在**没有 GPU、没有装引擎**的机器上验证：
-线程池是否真的并发、SSE 解析是否正确、统计与落盘是否正常。
-真服务到位后的联调只需要验「引擎的返回格式与假设一致」，不用再查工具本身。
-"""
+"""假 OpenAI 服务，供所有端到端用例复用。放根目录是因为 tools/ 下的测试也要用。"""
 from __future__ import annotations
 
 import json

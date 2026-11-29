@@ -1,10 +1,4 @@
-"""common/series.py —— 把 results/*.csv 读成「能直接画图」的数字序列。
-
-单独拆出来的原因：**数据准备不该依赖 matplotlib**。
-这样在没有绘图库的机器上也能测「读表、转数、排序」这段逻辑，
-而渲染那一步用 `importorskip` 挡住即可——否则没装 matplotlib 时整组测试被跳过，
-真正容易错的解析部分反而没人守。
-"""
+"""把 results/*.csv 读成可画图的序列。数据准备不依赖 matplotlib。"""
 from __future__ import annotations
 
 from pathlib import Path

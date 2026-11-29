@@ -1,30 +1,4 @@
-"""tools/fill_tables.py —— 用 results/*.csv 回填 README 里的表。
-
-为什么必须有这个工具
---------------------
-上一轮在 kernel 仓库里查出的最严重问题，不是代码 bug，而是**文档里的数字和 CSV 对不上**：
-表是手写的，跑完实验没人回去改，于是同一张表混了两轮数据，正文还引用了更早的第三轮。
-
-根治办法只有一个：**表只在一处生成**。README 里留 `<!-- AUTO:xxx -->` 标记，
-`make fill` 从 CSV 重新算、整块替换。人手不碰表，就没机会写错。
-
-三个块
-------
-| 块名 | 数据来源 | 说明 |
-|---|---|---|
-| `budget` | `common.kv_budget`（公式） | 不需要跑服务，随时可算 |
-| `load` | 最新 `loadsum_*.csv` | 并发阶梯 |
-| `matrix` | 最新 `matrix_*.csv` | prompt × batch 网格 |
-
-没有数据时**不改动原块**，并在 `results/FILL_REPORT.md` 里写清缺什么——
-「宁可空着也不要编」这条纪律，和 `__FILL__` 是同一件事。
-
-验收标准
---------
-- 无数据 → 退出码 0，README 不变，报告里逐条说明缺什么
-- 有数据 → 只替换标记之间的内容，标记外的文字一个字符都不动
-- 区块内嵌套了别的 AUTO 标记 → 跳过并报警（替换会吞掉内层）
-"""
+"""用 results/*.csv 回填 README 的表。文档数字与 CSV 对不上是最容易出的丑。"""
 from __future__ import annotations
 
 import argparse

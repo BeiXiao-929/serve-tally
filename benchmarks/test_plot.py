@@ -1,12 +1,4 @@
-"""出图自检。
-
-分两层：
-1. **数据准备**（`common/series.py`）不依赖 matplotlib → 任何环境都要跑；
-2. **渲染**（`benchmarks/plot.py`）需要 matplotlib → 用 importorskip，没装就跳过。
-
-这么分是因为真正容易错的是「读表、转数、排序」，渲染反倒不容易错；
-把整组测试都挂在 importorskip 下面，等于让最该守的部分没人守。
-"""
+"""数据准备不依赖 matplotlib，必须先跑；渲染那步才用 importorskip。"""
 from __future__ import annotations
 
 import pathlib

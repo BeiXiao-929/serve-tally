@@ -1,4 +1,4 @@
-"""serving 的自检：SSE 解析与 TTFT/TPOT 统计（纯函数，无网络无 GPU）。"""
+"""SSE 解析与 TTFT/TPOT 统计，纯函数无网络。"""
 from __future__ import annotations
 
 from common.io import FILL

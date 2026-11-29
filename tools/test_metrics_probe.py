@@ -1,9 +1,4 @@
-"""tools/metrics_probe 的自检：解析、归类、缺失判定、采样。
-
-这组测试守的是「探测结论」本身：
-如果解析把 histogram 拆成 4 个 family，或者把 `num_running_reqs` 归错了类，
-后面的 P1 就会拿着错的清单去写死指标名——那是最难查的一类错。
-"""
+"""守探测结论本身。解析把 histogram 拆成 4 个 family，P1 就拿着错清单写死名字。"""
 from __future__ import annotations
 
 from common import io

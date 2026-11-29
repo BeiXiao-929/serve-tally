@@ -1,25 +1,4 @@
-"""tools/probe_smi.py —— P0 的关键验证 A：这台机器到底能读到哪些 GPU 指标。
-
-为什么先做这个
---------------
-「用 nsys 对比单请求和批处理的 GPU 利用率」这个计划，在 WSL2 上有个硬前提：
-**CUPTI 不向虚拟机暴露 kernel 活动**（kernel 仓库已实测：`cuda_gpu_kern_sum` 直接 SKIPPED）。
-于是「利用率」只能退到 `nvidia-smi` 的采样值，而 `nvidia-smi --query-gpu` 的字段
-在 WSL2 里是**逐字段**支持或不支持的（有的给数、有的给 `[Not Supported]`）。
-
-所以先用 10 秒钟把「哪几个字段有数」问清楚，再决定测法：
-- `utilization.gpu` + `utilization.memory` 都有数 → 可以用 L2（采样）佐证 L3（带宽反推）
-- 只有 `memory.used` / `clocks` → 只用 L3，README 里明写「本机无法测利用率」
-
-逐字段探测而不是一次性 `--query-gpu=a,b,c`：只要有一个字段不支持，
-整条命令可能直接失败或返回错位的列，那样得到的是「假阴性」。
-
-验收标准
---------
-- 无 nvidia-smi 时 exit 0，写一行 `nvidia-smi_missing`，提示只能用 L3
-- 每个字段一行 CSV：field / supported / min / max / mean / note
-- 最后打印一句明确的建议（L1 不可用 / L2 可用 / 只能 L3）
-"""
+"""P0 检查 A：这台机器到底能读到哪些 GPU 指标（WSL2 上能读的很少）。"""
 from __future__ import annotations
 
 import argparse

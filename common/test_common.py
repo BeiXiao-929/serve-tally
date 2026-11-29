@@ -1,8 +1,4 @@
-"""common 的自检：KV 预算、io 约定、环境指纹的降级路径。
-
-这些测试守的不是「代码能跑」，而是**公式与口径**：
-预算算错 → batch 定错 → 后面所有「瓶颈迁移」的结论都建在 OOM 的边界上。
-"""
+"""守公式与口径。预算算错→batch 定错→所有瓶颈结论建在 OOM 边界上。"""
 from __future__ import annotations
 
 import pytest

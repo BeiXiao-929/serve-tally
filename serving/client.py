@@ -1,18 +1,4 @@
-"""serving/client.py —— OpenAI 兼容接口的最小客户端（纯标准库）。
-
-为什么不用 openai / requests
-----------------------------
-1. 这个仓库只测三件事：TTFT、TPOT、吞吐。多一个依赖就多一个版本变量。
-2. P0 阶段要在**没有装 vllm/sglang 的机器**上跑通解析与统计的测试，
-   所以把「网络」和「统计」拆开：`summarize()` 是纯函数，可单测。
-
-口径
-----
-- TTFT = 首 token 到达时间 − 请求发出时间（含排队 + prefill），毫秒。
-- TPOT = (末 token 时间 − 首 token 时间) / (token 数 − 1)，毫秒/token。
-  只有一个 token 时 TPOT 记 `__FILL__`（除零不是 0）。
-- tok/s = 1 / TPOT × 1000，只统计 decode 阶段；端到端吞吐另算。
-"""
+"""OpenAI 兼容接口的最小客户端，纯标准库。多一个依赖就多一个版本变量。"""
 from __future__ import annotations
 
 import json

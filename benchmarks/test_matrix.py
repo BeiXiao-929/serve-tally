@@ -1,8 +1,4 @@
-"""matrix 的自检：失败分类、空格子写法、端到端落盘。
-
-「表里没有空缺，只有有数据和有理由」这条纪律，必须由测试守住——
-否则一次 OOM 就会让矩阵少掉半张表，而你不知道那是没测还是没测成。
-"""
+"""表里没有空缺，只有有数据和有理由。"""
 from __future__ import annotations
 
 from benchmarks import matrix, runner

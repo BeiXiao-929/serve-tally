@@ -1,8 +1,4 @@
-"""benchmarks/stats 的自检：分位数、goodput、聚合带宽、以及**输出 schema**。
-
-schema 这组测试最重要：P2 会把多个 CSV 拼起来画图，
-列名一旦各处不一致，后面全是手工对表——这正是另外两个仓库踩过的坑。
-"""
+"""守输出 schema。列名一处不一致，后面全靠手工对表。"""
 from __future__ import annotations
 
 import pytest

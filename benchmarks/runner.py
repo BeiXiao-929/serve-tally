@@ -1,18 +1,4 @@
-"""benchmarks/runner.py —— 跑一个「并发级」，并给失败分类。
-
-为什么单独一个模块
-------------------
-`loadgen`（一维：并发阶梯）和 `matrix`（二维：prompt × batch）跑的是**同一件事**，
-只是遍历方式不同。这段逻辑如果各写一份，两边的统计口径迟早会分叉——
-上一轮 kernel 仓库就是栽在「同一张表混了两轮数据」上。
-
-失败分类（决定 matrix 怎么继续跑）
-----------------------------------
-- `oom`      ：显存不够。同一 prompt 的更大 batch 必然也 OOM，可以直接跳过。
-- `rejected` ：服务端拒绝（超过 max-num-seqs / 上下文超限）。换参数能救，但本格要记下来。
-- `conn`     ：连不上。服务挂了，整轮没有继续的意义。
-- `other`    ：其它，原样保留错误文本，不做猜测。
-"""
+"""跑一个并发级 + 失败分类。loadgen 与 matrix 共用这一层，别各写一份。"""
 from __future__ import annotations
 
 import re
@@ -42,14 +28,9 @@ def classify(err: str) -> str:
 def run_level(base_url: str, model: str, concurrency: int, total: int,
               prompt_tokens: int, out_len: int, tag: str,
               prompt_mode: str = "cold", shared_nonce: str = "") -> Tuple[List[Dict[str, object]], float]:
-    """保持 concurrency 个请求在飞，共发 total 个。返回（逐请求行, 墙钟秒）。
-
-    `prompt_mode`：
-    - `cold`（默认）：每请求唯一 nonce 且在开头 → 前缀命中率恒为 0。
-      这一种测「没有前缀复用」，两套配置的差异只能来自 graph。
-    - `shared`：整批共用一段长前缀，只有尾部不同 → 能命中。
-      这一种才量得出「缓存省了多少 TTFT」，命中率由调用方从 `/metrics` 取。
-    """
+    """跑一个并发级：保持 concurrency 个在飞，共发 total 个。
+    cold 每请求唯一 nonce → 命中率恒 0，差异只能来自 graph
+    shared 共用长前缀 → 才量得出缓存省了多少 TTFT"""
     rows: List[Dict[str, object]] = []
 
     def prompt_for(idx: int) -> str:

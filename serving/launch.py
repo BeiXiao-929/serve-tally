@@ -1,36 +1,4 @@
-"""serving/launch.py —— 按 KV 预算拼启动命令（P0 阶段只负责「算清楚 + 拼对」）。
-
-设计取舍
---------
-不在这个文件里做进程管理（supervisor / 日志轮转 / 端口探测）——
-P0 的目标只有一个：**让「起服务」这件事的每个参数都有出处**。
-所以：
-1. 参数从 `common.kv_budget` 算出来，不写死；
-2. 默认 `--dry-run`：打印命令 + 预算 + 预测 TPOT 下界，不启动；
-3. `--run` 才真正 exec；引擎没装就报清楚缺什么，而不是丢一个 ImportError。
-
-参数名不写在这里，写在 `serving/flags.py`
-------------------------------------------
-`sglang` 的开关会改名（`--disable-cuda-graph` 在新版里已经不是 CLI 参数，
-改成 `--disable-decode-cuda-graph`；capture 上限也从 `--cuda-graph-max-bs`
-变成 `--cuda-graph-max-bs-decode`）。名字拼错有两种后果，后者更坏：
-
-- 引擎启动失败 → 你立刻知道，改一下就好；
-- 参数被静默忽略 → 你以为测的是基线，其实测的是生产配置，**整轮数据作废且看不出来**。
-
-所以开关名一律走 `serving/flags.py` 的候选表：装了引擎就按真实的 `--help` 挑，
-没装则用候选首位并**明确打印「未核对」**。核对凭证落 `results/engine_flags_*.csv`。
-
-验收标准
---------
-- 任何环境下 `python -m serving.launch` 都能 exit 0 并打印完整命令（dry-run）
-- `--run` 且引擎缺失时 exit 2，提示里带安装命令
-- 打印的 max-num-seqs 必须 ≤ kv 预算允许的 batch（两者不一致就是 bug）
-- `--cache on --graph on` 时命令里**不出现**任何 disable 开关（反过来的也一样）：
-  开关拼反了不会报错，只会让你在不知道的情况下测了基线
-- graph on 时命令里**必须**带 capture 上限：不带的话并发阶梯的高档位会掉回 eager，
-  TPOT 的改善里就混进了「graph 覆盖了更大 batch」这个第二变量
-"""
+"""按 KV 预算拼启动命令。默认 dry-run，--run 才 exec。"""
 from __future__ import annotations
 
 import argparse
@@ -47,7 +15,7 @@ GIB = 1024 ** 3
 
 
 def _ladder(n: int) -> List[int]:
-    """1,2,4,…,n —— vLLM 的 `--cuda-graph-sizes` 要显式给档位。"""
+    # vLLM 要显式给档位，SGLang 只吃单个上限
     out, x = [], 1
     while x < max(1, n):
         out.append(x)
@@ -57,7 +25,6 @@ def _ladder(n: int) -> List[int]:
 
 
 def _put(cmd: List[str], flag: str, value: Optional[str] = None) -> None:
-    """写一个开关。`flag` 可能自带值（如 `--cuda-graph-backend-decode disabled`）。"""
     cmd.extend(flag.split())
     if value is not None:
         cmd.append(value)
@@ -65,13 +32,8 @@ def _put(cmd: List[str], flag: str, value: Optional[str] = None) -> None:
 
 def _put_capture_limit(cmd: List[str], engine: str, engine_help: str,
                        value: str) -> None:
-    """给 graph 补 capture 上限。缺这个开关不算启动失败，但必须在终端喊出来。
-
-    不指定上限时，引擎按自己的默认档位捕获图；并发阶梯加到高档位后，
-    超出捕获范围的 batch 会**回落到 eager**——于是同一列 TPOT 里混了两种执行路径，
-    P1 就会把「回落到 eager」记成「graph 的收益到此为止」。这是第二个变量，
-    必须显式写死或显式声明。
-    """
+    # 不写上限时引擎按默认档位捕获，超档 batch 回落 eager
+    # 同列 TPOT 里混两套执行路径，P1 会把回落记成"graph 收益到此为止"
     try:
         _put(cmd, flags.resolve(engine, "graph_max_bs", engine_help)[0], value)
     except flags.FlagMissing:
@@ -89,37 +51,13 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
                   cache: bool = False, graph: bool = False,
                   metrics: bool = True,
                   engine_help: str = "") -> List[str]:
-    """拼启动命令。
-
-    `cache` / `graph` 是两个**必须显式记录**的开关——它们直接改变 TTFT 与 TPOT：
-
-    | 配置 | cache | graph | 用途 |
-    |---|---|---|---|
-    | 基线 | off | off | P0 拿干净基线；比生产配置慢，但每一项开销都还在 |
-    | 生产 | on | on | P1 起对照；CUDA Graph 消掉发射、前缀缓存消掉重复 prefill |
-
-    P1 要**归因**就得跑满 2×2，只跑对角两格说不出「TPOT 的改善里哪一半是 graph」：
-
-        PROD=0                 → 基线（0,0）
-        CACHE=on GRAPH=off     → 只开缓存（前缀命中，省 prefill）
-        CACHE=off GRAPH=on     → 只开 graph（省每步发射）
-        PROD=1                 → 生产（1,1）
-
-    每一轮的 `cache_hit_rate` 由 `common/metrics.hit_rate` 从 `/metrics` 取，
-    和 `config` 列一起落进 CSV——两笔收益各占多少，靠这四行算，不靠解释。
-
-    `engine_help` 是当前引擎 `--help` 的原文（`serving.flags.help_text()` 的结果）。
-    为空表示引擎没装：此时用候选首位，并标记未核对（`main()` 会打印警告）。
-
-    `metrics=True` 时给 sglang 加 `--enable-metrics`（暴露 `/metrics`）；
-    vLLM 的 `/metrics` 默认就开，不需要额外参数——所以那一支没有对应开关，
-    不是漏写。`tools/metrics_probe.py` 会真的去 `curl` 一遍确认，而不是相信这里。
-    """
+    # 开关名拼错有两种下场，坏的是第二种：引擎静默忽略
+    # 你以为在测基线，其实测的是生产配置，整轮数据作废且看不出来
+    # 所以一律走 flags.py 候选表，核对凭证落 results/engine_flags_*.csv
     if engine not in flags.SPEC:
         raise SystemExit(f"未知引擎 {engine}（可选 {'/'.join(sorted(flags.SPEC))}）")
     if model_path.startswith("~"):
-        # `--run` 走 os.execv，不经过 shell，`~` 不会被展开 → 引擎只会报「路径不存在」，
-        # 报错离真正原因很远，所以在这里直接拦掉。
+        # --run 走 os.execv 不过 shell，~ 不展开，引擎只会报路径不存在
         raise SystemExit(f"model_path 不能带 ~：{model_path}（exec 不经过 shell，请用绝对路径）")
 
     def f(key: str) -> str:
@@ -141,10 +79,9 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
         if not graph:
             _put(cmd, f("graph_off"))
         else:
-            # 不带 capture 上限 = 高档位并发回落到 eager，P1 的对照就掺了第二个变量
             _put_capture_limit(cmd, engine, engine_help, str(max_seqs))
         if metrics:
-            _put(cmd, f("metrics"))     # 暴露 /metrics，供 tools/metrics_probe.py 采样
+            _put(cmd, f("metrics"))
         return cmd
     if engine == "vllm":
         cmd = [
@@ -207,6 +144,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     gpu = info.get("gpu") or "unknown"
     bw = info.get("peak_bw_gbps")
 
+    # TODO: dtype_bytes 两个分支都是 2，fp32 会算错 KV 预算，确认是否有意
     s = kv_budget.summarize(
         model_key=args.model_key, gpu_mem_gib=args.gpu_mem, util=args.util,
         overhead_gib=args.overhead, dtype_bytes=2 if args.dtype != "float16" else 2,
@@ -237,7 +175,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         found, _ = envmod.engine_info()
         engine = found or "sglang"
 
-    # 装了引擎就按真实 --help 挑开关名；没装则空串 → 候选首位 + 未核对警告
+    # 装了引擎按真 --help 挑名，没装则空串 → 候选首位 + 未核对
     engine_help = flags.help_text(engine)
     version = flags.engine_version(engine)
     pin = flags.read_pin().get(engine)

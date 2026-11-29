@@ -1,25 +1,4 @@
-"""common/env.py —— 环境指纹（服务侧版）。
-
-与账本仓库的差异只有一处，但很关键：**推理服务的分子是「每 token 读多少字节」，
-分母是「带宽」**，所以这里除了卡型/驱动/版本，还要把
-`peak_bw_gbps` 与 `ridge`（算力 ÷ 带宽）一起写进结果头——
-没有它们，「有效带宽占峰值 45%」这句话就无法被复核。
-
-字段
-----
-gpu_count / gpu / driver / cuda / torch / engine / engine_version / engine_pin /
-model / clock_sm_mhz / peak_bw_gbps / peak_tflops_fp32 / ridge / seed
-
-`engine_pin` 是 `engines.txt` 里锁的版本。空着说明这个仓库还没锁版本——
-那这份 CSV 里的「引擎版本」只是当时碰巧装的那一个，换台机器就复现不出来。
-所以它要跟着数据一起落盘，而不是写在 README 里等人去查。
-
-验收标准
---------
-- 无 GPU / 无 torch 时 exit 0，字段写 `None`，不抛异常（P0 在没有卡的环境也要能跑测试）
-- 有 GPU 时 gpu 与 `nvidia-smi --query-gpu=name` 一致
-- `--print` 打印 JSON；`--csv` 打印单行 `key=value; ...`，可直接拼进结果头
-"""
+"""服务侧指纹。分子是每 token 字节、分母是带宽，所以 peak_bw 与 ridge 必须进结果头。"""
 from __future__ import annotations
 
 import argparse

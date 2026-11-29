@@ -1,4 +1,4 @@
-"""tools/fill_tables 的自检：只改标记内的内容，没数据绝不编数字。"""
+"""只改标记内的内容，没数据绝不编数字。"""
 from __future__ import annotations
 
 import pathlib

@@ -1,11 +1,4 @@
-"""端到端自检：loadgen 整条链路（用 conftest 里的假 SSE 服务）。
-
-验的是「工具本身」而不是「引擎」：线程池有没有真并发、SSE 解析对不对、
-分位/吞吐/goodput 算得对不对、CSV 落没落盘。
-
-没有这层测试，压测器要等到卡和引擎都到位才第一次运行——那时 bug 会以
-「数字看起来怪」的形式出现，比报错难查得多。
-"""
+"""验工具而不是引擎。没这层，压测器首跑时 bug 只表现为数字怪。"""
 from __future__ import annotations
 
 from benchmarks import loadgen
