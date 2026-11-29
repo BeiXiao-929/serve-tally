@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from serving import flags
-from serving.launch import build_command, config_label
+from serving.launch import _dtype_bytes, build_command, config_label
 
 BASE = dict(engine="sglang", model_path="/models/Qwen3-0.6B",
             model_name="Qwen3-0.6B", port=30000, ctx=2048,
@@ -152,3 +152,20 @@ def test_vllm_never_gets_sglang_flag():
 def test_unknown_engine_raises():
     with pytest.raises(SystemExit):
         cmd(engine="trtllm")
+
+
+@pytest.mark.parametrize(("dtype", "expect"), [
+    ("float16", 2), ("bfloat16", 2), ("float32", 4), ("fp32", 4), ("int8", 2),
+])
+def test_dtype_bytes(dtype, expect):
+    """fp32 按 2 算会让 KV 与权重预算各少一半，batch 上限虚高一倍。"""
+    assert _dtype_bytes(dtype) == expect
+
+
+def test_fp32_budget_is_smaller_than_bf16():
+    """同一张卡上 fp32 的 batch 上限必须比 bf16 小，否则预算公式漏了 dtype。"""
+    from common import kv_budget
+
+    bf16 = kv_budget.summarize(dtype_bytes=_dtype_bytes("bfloat16"), prompts=(2048,), out_len=0)
+    fp32 = kv_budget.summarize(dtype_bytes=_dtype_bytes("float32"), prompts=(2048,), out_len=0)
+    assert fp32["max_tokens_planned"] < bf16["max_tokens_planned"]

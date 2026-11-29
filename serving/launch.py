@@ -13,6 +13,14 @@ from serving import flags
 
 GIB = 1024 ** 3
 
+_DTYPE_BYTES = {"float16": 2, "bfloat16": 2, "float32": 4, "fp32": 4}
+
+
+def _dtype_bytes(dtype: str) -> int:
+    # fp32 必须 4：按 2 算会让 KV 与权重预算同时少一半，batch 上限虚高一倍
+    # 未列出的 dtype 取 2，预算偏保守（宁可早报 OOM，不要跑起来再崩）
+    return _DTYPE_BYTES.get(dtype, 2)
+
 
 def _ladder(n: int) -> List[int]:
     # vLLM 要显式给档位，SGLang 只吃单个上限
@@ -144,10 +152,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     gpu = info.get("gpu") or "unknown"
     bw = info.get("peak_bw_gbps")
 
-    # TODO: dtype_bytes 两个分支都是 2，fp32 会算错 KV 预算，确认是否有意
     s = kv_budget.summarize(
         model_key=args.model_key, gpu_mem_gib=args.gpu_mem, util=args.util,
-        overhead_gib=args.overhead, dtype_bytes=2 if args.dtype != "float16" else 2,
+        overhead_gib=args.overhead, dtype_bytes=_dtype_bytes(args.dtype),
         prompts=(args.ctx,), out_len=0,
     )
     cap = s["max_tokens_planned"]
