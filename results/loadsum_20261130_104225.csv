@@ -1,0 +1,7 @@
+# gpu_count=1; gpu=NVIDIA GeForce RTX 4060 Laptop GPU; driver=621.01; cuda=12.4; torch=2.6.0; engine=vllm; engine_version=0.8.5; engine_pin=None; model=Qwen3-0.6B; clock_sm_mhz=1890; peak_bw_gbps=272.0; peak_tflops_fp32=11.61; ridge=42.7; seed=1234; host=local; collected_at=2026-11-30T10:41:33
+# meta prompt_len_approx=1400; out_len=128; cache=off; graph=on; prompt_mode=cold; slo_ttft_ms=1000.0; slo_tpot_ms=50.0
+concurrency,requests,ok,err,wall_s,n_tokens,tok_s,goodput_rps,slo_ttft_ms,slo_tpot_ms,eff_bw_gbps,cache_hit_rate,ttft_p50_ms,ttft_p90_ms,ttft_p99_ms,tpot_p50_ms,tpot_p90_ms,tpot_p99_ms,e2e_p50_ms,e2e_p90_ms,e2e_p99_ms,config,prompt_tokens_approx,out_len,model,prompt_mode,status,note
+1,16,16,0,23.99,2048,85.4,0.667,1000.0,50.0,117.5,,82.996,108.912,133.507,10.98,11.598,14.655,1476.369,1578.527,1985.133,"cache=off,graph=on",1400,128,Qwen3-0.6B,cold,ok,
+2,16,16,0,14.016,2048,146.1,1.142,1000.0,50.0,113.3,,115.18,154.246,157.897,12.854,13.372,13.656,1736.004,1811.763,1825.216,"cache=off,graph=on",1400,128,Qwen3-0.6B,cold,ok,
+4,16,16,0,7.99,2046,256.1,2.002,1000.0,50.0,121.7,,210.358,317.212,322.909,14.104,14.812,15.366,1973.797,2100.032,2100.855,"cache=off,graph=on",1400,128,Qwen3-0.6B,cold,ok,
+8,16,16,0,4.678,2048,437.8,3.42,1000.0,50.0,142.4,,319.75,547.254,606.169,15.658,16.944,17.456,2317.98,2490.346,2581.762,"cache=off,graph=on",1400,128,Qwen3-0.6B,cold,ok,
