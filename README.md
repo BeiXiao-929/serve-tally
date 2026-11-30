@@ -268,7 +268,27 @@ L2 只用来佐证——若 L3 算出「带宽 45%」而 `utilization.memory` �
 P1：并发阶梯（一张表看「吞吐涨得比延迟快多少」）
 
 <!-- AUTO:load -->
-尚未实测（先 `make load`，再 `make fill`）
+`prompt≈1400 token`，四格同帧对比，行是并发、列是配置：
+
+**TTFT p50（ms）**
+
+| concurrency | A cache off / graph off | B cache on / graph off | C cache off / graph on | D cache on / graph on |
+|---|---|---|---|---|
+| 1 | 111.49 | 35.81 | 83.00 | 21.28 |
+| 2 | 154.13 | 66.73 | 115.18 | 31.22 |
+| 4 | 257.64 | 75.53 | 210.36 | 45.25 |
+| 8 | 307.76 | 153.59 | 319.75 | 98.59 |
+
+**TPOT p50（ms）**
+
+| concurrency | A cache off / graph off | B cache on / graph off | C cache off / graph on | D cache on / graph on |
+|---|---|---|---|---|
+| 1 | 31.59 | 22.85 | 10.98 | 10.70 |
+| 2 | 32.35 | 31.86 | 12.85 | 12.29 |
+| 4 | 32.05 | 35.05 | 14.10 | 12.46 |
+| 8 | 41.77 | 35.68 | 15.66 | 13.37 |
+
+> 来源 `loadsum_20261129_165921.csv`、`loadsum_20261129_165616.csv`、`loadsum_20261130_104225.csv`、`loadsum_20261130_104627.csv`；SLO TTFT≤1000.0 ms、TPOT≤50.0 ms。
 <!-- /AUTO:load -->
 
 P2：prompt × batch 网格

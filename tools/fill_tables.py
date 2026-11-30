@@ -42,18 +42,23 @@ def build_budget(model: str, gpu_mem: float, util: float, overhead: float,
     return "\n".join(lines)
 
 
-def build_load(results: Path) -> Tuple[Optional[str], str]:
-    p = latest(results, "loadsum")
-    if not p:
-        return None, "缺 `loadsum_*.csv`（先跑 `make load`）"
-    meta, rows = io.read_csv(p)
-    if not rows:
-        return None, f"{p.name} 是空的"
-    # hit 列是 P1 归因的前提：同样是「生产配置」，命中率 0 与 0.9 的 TTFT 差着量级。
-    # 命中率拿不到时写 __FILL__，不写 0——0 表示「查过、没命中」。
+def _ok(r: Dict[str, str]) -> bool:
+    """ok 列缺失或非数字时按有效处理：老 CSV 没有这一列，不能因此整份丢掉。"""
+    v = r.get("ok")
+    if v in (None, ""):
+        return True
+    try:
+        return float(v) > 0
+    except (TypeError, ValueError):
+        return True
+
+
+def _one_table(p: Path, meta: Dict[str, str], rows: List[Dict[str, str]]) -> str:
     lines = ["| concurrency | TTFT p50 ms | TPOT p50 ms | tok/s | goodput /s "
              "| B_eff GB/s | hit | status |",
              "|---|---|---|---|---|---|---|---|"]
+    # hit 列是 P1 归因的前提：同样是「生产配置」，命中率 0 与 0.9 的 TTFT 差着量级。
+    # 命中率拿不到时写 __FILL__，不写 0——0 表示「查过、没命中」。
     for r in sorted(rows, key=lambda x: float(x.get("concurrency") or 0)):
         lines.append(f"| {r.get('concurrency')} | {fnum(r.get('ttft_p50_ms'), 2)} "
                      f"| {fnum(r.get('tpot_p50_ms'), 2)} | {fnum(r.get('tok_s'))} "
@@ -64,7 +69,72 @@ def build_load(results: Path) -> Tuple[Optional[str], str]:
     lines.append(f"> 来源 `{p.name}`；配置 `{rows[0].get('config')}`；"
                  f"负载 `{rows[0].get('prompt_mode') or 'cold'}`；"
                  f"SLO TTFT≤{meta.get('slo_ttft_ms')} ms、TPOT≤{meta.get('slo_tpot_ms')} ms。")
-    return "\n".join(lines), f"已用 {p.name}"
+    return "\n".join(lines)
+
+
+def build_load(results: Path) -> Tuple[Optional[str], str]:
+    files = sorted(results.glob("loadsum_*.csv"))
+    if not files:
+        return None, "缺 `loadsum_*.csv`（先跑 `make load`）"
+
+    # 同一 prompt 长度下可能有多组 cache×graph。凑到两组以上才出「四格对比」，
+    # 一组或字段缺失时退回原来的单表——常见情况别因为支持对比而变复杂。
+    groups: Dict[tuple, tuple] = {}
+    skipped = 0
+    for f in files:
+        meta, rows = io.read_csv(f)
+        if not rows:
+            continue
+        # 全失败的轮次（ok 全 0）不进表：它证明的是请求被拒（比如 prompt 超长），
+        # 不是性能数据。曾经因为 prompt_len 取最大，把一组全 400 的轮次选进了 README。
+        if not any(_ok(r) for r in rows):
+            skipped += 1
+            continue
+        key = (str(meta.get("prompt_len_approx")), str(meta.get("cache")),
+               str(meta.get("graph")))
+        groups[key] = (f, meta, rows)
+    if not groups:
+        return None, "loadsum 都是空的（或全部轮次 ok=0）"
+
+    pls = [int(k[0]) for k in groups if k[0].isdigit()]
+    if not pls:
+        # 老 CSV 没有 prompt_len_approx：退回「取最新一份」
+        p, meta, rows = next(reversed(list(groups.values())))
+        return _one_table(p, meta, rows), f"已用 {p.name}"
+
+    pl = str(max(pls))
+    fam = {k: v for k, v in groups.items() if k[0] == pl}
+    if len(fam) == 1:
+        p, meta, rows = next(iter(fam.values()))
+        return _one_table(p, meta, rows), f"已用 {p.name}"
+
+    # 四格对比：按 (cache, graph) 固定 A/B/C/D 顺序，缺哪格就少一列
+    order = [("off", "off", "A"), ("on", "off", "B"), ("off", "on", "C"), ("on", "on", "D")]
+    cols = [(t, c, g, fam[(pl, c, g)]) for c, g, t in order if (pl, c, g) in fam]
+    head = ("| concurrency | "
+            + " | ".join(f"{t} cache {c} / graph {g}" for t, c, g, _ in cols) + " |")
+    sep = "|---" * (len(cols) + 1) + "|"
+    conc = sorted({int(r["concurrency"]) for *_, (_, _, rows) in cols for r in rows
+                   if str(r.get("concurrency", "")).isdigit()})
+
+    def wide(field: str, nd: int) -> List[str]:
+        out = [head, sep]
+        for n in conc:
+            cells = []
+            for *_, (_, _, rows) in cols:
+                r = next((x for x in rows if str(x.get("concurrency")) == str(n)), None)
+                cells.append(fnum(r.get(field), nd) if r else FILL)
+            out.append(f"| {n} | " + " | ".join(cells) + " |")
+        return out
+
+    meta0 = cols[0][3][1]
+    src = "、".join(f"`{v[0].name}`" for *_, v in cols)
+    lines = [f"`prompt≈{pl} token`，四格同帧对比，行是并发、列是配置：", ""]
+    lines += ["**TTFT p50（ms）**", ""] + wide("ttft_p50_ms", 2) + [""]
+    lines += ["**TPOT p50（ms）**", ""] + wide("tpot_p50_ms", 2) + [""]
+    lines.append(f"> 来源 {src}；SLO TTFT≤{meta0.get('slo_ttft_ms')} ms、"
+                 f"TPOT≤{meta0.get('slo_tpot_ms')} ms。")
+    return "\n".join(lines), f"四格对比：{src}"
 
 
 def build_matrix(results: Path) -> Tuple[Optional[str], str]:
