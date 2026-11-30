@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 UNIT = "The quick brown fox jumps over the lazy dog while counting tokens. "
-TOKENS_PER_UNIT = 12   # 粗略：一个 unit 约 12 个 token，只用于近似，不追求精确
+# Qwen 系 tokenizer 实测 14 token/unit（2026-11-29 用 Qwen3-0.6B 的 tokenizer 数过）。
+# 原来写 12，短 prompt 时误差被 (n-16)//12 的取整掩盖，长 prompt 会线性放大：
+# prompt-len=1792 时实际生成 2072 token，加 out_len 直接顶穿 2048 上限，全部请求 400。
+TOKENS_PER_UNIT = 14
 
 
 def make_prompt(approx_tokens: int, nonce: str = "") -> str:
