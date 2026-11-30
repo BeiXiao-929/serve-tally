@@ -19,7 +19,7 @@ CACHE   := on
 GRAPH   := on
 endif
 
-.PHONY: help env probe budget serve smoke load matrix metrics metrics-watch plots fill report test lint-eol p0 check-flags pin-engine clean
+.PHONY: help env probe budget serve smoke load matrix metrics metrics-watch plots fill report test lint-eol check-data p0 check-flags pin-engine clean
 
 help:
 	@echo "make env       环境指纹（卡型/带宽/ridge/引擎版本 + engines.txt 里锁的版本）"
@@ -97,6 +97,10 @@ report: fill plots
 
 test:
 	$(PY) -m pytest -q
+
+# 校验 README 的 AUTO 块与 results/*.csv 是否同步；fill 之后跑一遍再提交
+check-data:
+	$(PY) -m tools.check_data
 
 lint-eol:
 	$(PY) -m tools.lint_eol

@@ -23,5 +23,8 @@ jobs:
       - name: 行尾门禁
         run: python tools/lint_eol.py
 
+      - name: 文档与数据一致性（AUTO 块 vs results/*.csv）
+        run: python -m tools.check_data
+
       - name: 单元测试（不需要 GPU 与引擎）
         run: python -m pytest -q
