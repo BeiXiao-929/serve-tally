@@ -294,7 +294,13 @@ P1：并发阶梯（一张表看「吞吐涨得比延迟快多少」）
 P2：prompt × batch 网格
 
 <!-- AUTO:matrix -->
-尚未实测（先 `make matrix`，再 `make fill`）
+| prompt \ batch | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| 128 | 30.9 | 58.2 | 111.0 | 225.4 | 232.5 |
+| 512 | 29.4 | 56.7 | 113.9 | 238.7 | 233.5 |
+| 1024 | 33.9 | 63.9 | 124.8 | 225.6 | 229.1 |
+
+> 单元格是 tok/s。BUD=超预算未测、OOM=显存不够、SKP=更小 batch 已 OOM、REJ=服务端拒绝。来源 `matrix_20261130_110337.csv`，配置 `cache=off,graph=off`，token 上限 18831。
 <!-- /AUTO:matrix -->
 
 > 这两块由 `tools/fill_tables.py` 从 `results/*.csv` **整块替换**：没有数据就保持「尚未实测」，
