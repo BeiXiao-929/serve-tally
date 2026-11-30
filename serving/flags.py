@@ -188,7 +188,12 @@ def report(engine: str, rows: List[Dict[str, object]]) -> None:
         req = "必需" if r["required"] else "可选"
         print(f"  {mark} {str(r['key']):<13} {req}  {str(r['chosen']) or '(无)'}")
         if r["status"] != "OK":
-            print(f"      {r['note']}")
+            note = str(r["note"])
+            if r["status"] == "MISSING" and not r["required"]:
+                # 可选开关缺失不是失败：vLLM 0.8.5 起 capture 档位由 max_num_seqs 驱动，
+                # 没有独立的 --cuda-graph-sizes。标成 ERROR 会让人以为核对没过。
+                note = "[N/A] 可选开关在本版本不存在，不视为失败：" + note.replace("[ERROR] ", "", 1)
+            print(f"      {note}")
 
 
 def read_pin(path: Path = PIN_FILE) -> Dict[str, str]:
