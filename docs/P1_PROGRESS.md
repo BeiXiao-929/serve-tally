@@ -35,9 +35,9 @@ eager 每步 150+ 次 kernel launch，开销按 batch 摊薄；graph 一次 repl
 
 - [ ] D 格（cache on + graph on），预期与 C 接近（因缓存对 decode 无影响）
 - [ ] A/C 同频重测：`clock_sm_mhz` 不一致时数据不可比，需锁频或挑同时钟两轮
-- [ ] `loadgen` 的批处理效率判据要分模式：eager 下 >100% 是 launch 摊薄的正常现象，graph 下 >105% 才可疑
-- [ ] `TOKENS_PER_UNIT` 从 12 改为实测的 14；或在 `make_*_prompt` 里生成后 tokenize 校验，超 `max_model_len - out_len` 就截断
-- [ ] `graph_max_bs` 在 vLLM 0.8.5 不存在（档位由 `max_num_seqs` 自动生成 `[1..512]`），`flags.py` 的候选应标「本版本不可用」，不是硬找
+- [x] `loadgen` 的判据按 graph 模式分档（`9db186a`）：eager 上限 125%、graph 上限 105%
+- [x] `TOKENS_PER_UNIT` 12 → 14（实测，`120c550`）；1792 现在生成 1792 token，加输出 1920 < 2048
+- [x] `graph_max_bs` 缺失改标 `[N/A]`（`75d2d70`）：0.8.5 由 `max_num_seqs` 驱动 capture 档位
 
 ## 环境快照
 
