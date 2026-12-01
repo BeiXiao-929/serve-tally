@@ -105,7 +105,7 @@ check-data:
 lint-eol:
 	$(PY) -m tools.lint_eol
 
-p0: lint-eol test
+p0: lint-eol check-data test
 	$(PY) -m common.env --save
 	$(PY) -m tools.probe_smi
 	$(PY) -m common.kv_budget
