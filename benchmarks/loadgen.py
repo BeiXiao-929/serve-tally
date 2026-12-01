@@ -28,6 +28,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="每个并发级的预热轮数（不记录）：graph 捕获 / kernel 编译")
     ap.add_argument("--cache", choices=["on", "off"], default="off")
     ap.add_argument("--graph", choices=["on", "off"], default="off")
+    # V1 与 V0 的调度器、backend 都不同（fp8 KV 只能跑 V0）。同 prompt 长度下
+    # 两种引擎的轮次不能进同一张对比表，所以采集时就把版本记下来
+    ap.add_argument("--engine-variant", choices=["v1", "v0"], default="v1",
+                    help="服务端使用的引擎（VLLM_USE_V1=0 跑的算 v0）")
     ap.add_argument("--prompt-mode", choices=["cold", "shared"], default="cold",
                     help="cold=每请求唯一前缀（命中率恒 0，测 graph 的净收益）；"
                          "shared=整批共用长前缀（有命中，测缓存的收益）")
@@ -120,12 +124,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                             extra_meta={"prompt_len_approx": args.prompt_len,
                                         "out_len": args.out_len,
                                         "cache": args.cache, "graph": args.graph,
+                                        "engine_variant": args.engine_variant,
                                         "prompt_mode": args.prompt_mode,
                                         "requests_per_level": args.requests})
     sum_path = io.write_csv(io.result_path("loadsum", args.out), summary, info,
                             extra_meta={"prompt_len_approx": args.prompt_len,
                                         "out_len": args.out_len,
                                         "cache": args.cache, "graph": args.graph,
+                                        "engine_variant": args.engine_variant,
                                         "prompt_mode": args.prompt_mode,
                                         "slo_ttft_ms": args.slo_ttft,
                                         "slo_tpot_ms": args.slo_tpot})

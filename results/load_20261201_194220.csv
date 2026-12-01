@@ -1,5 +1,5 @@
 # gpu_count=1; gpu=NVIDIA GeForce RTX 4060 Laptop GPU; driver=621.01; cuda=12.4; torch=2.6.0; engine=vllm; engine_version=0.8.5; engine_pin=None; model=Qwen3-0.6B; clock_sm_mhz=1890; peak_bw_gbps=272.0; peak_tflops_fp32=11.61; ridge=42.7; seed=1234; host=local; collected_at=2026-12-01T19:40:57
-# meta prompt_len_approx=1400; out_len=128; cache=off; graph=off; prompt_mode=cold; requests_per_level=16
+# meta prompt_len_approx=1400; out_len=128; cache=off; graph=off; prompt_mode=cold; requests_per_level=16; engine_variant=v0
 concurrency,idx,ok,err,status,n_tokens,ttft_ms,tpot_ms,e2e_ms
 1,0,True,,ok,128,90.41,22.286,2920.747
 1,1,True,,ok,128,87.037,23.03,3011.8

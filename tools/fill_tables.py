@@ -90,8 +90,11 @@ def build_load(results: Path) -> Tuple[Optional[str], str]:
         if not any(_ok(r) for r in rows):
             skipped += 1
             continue
-        key = (str(meta.get("prompt_len_approx")), str(meta.get("cache")),
-               str(meta.get("graph")))
+        # 第四位是引擎版本：fp8 KV 只能跑 V0，同 prompt 长度下 V0/V1 会撞同一个
+        # (cache, graph) 组合。不区分的话，新跑的 V0 会把旧的 V1 格挤掉
+        key = (str(meta.get("prompt_len_approx")),
+               str(meta.get("engine_variant") or "v1"),
+               str(meta.get("cache")), str(meta.get("graph")))
         groups[key] = (f, meta, rows)
     if not groups:
         return None, "loadsum 都是空的（或全部轮次 ok=0）"
@@ -103,14 +106,22 @@ def build_load(results: Path) -> Tuple[Optional[str], str]:
         return _one_table(p, meta, rows), f"已用 {p.name}"
 
     pl = str(max(pls))
-    fam = {k: v for k, v in groups.items() if k[0] == pl}
+    fam_all = {k: v for k, v in groups.items() if k[0] == pl}
+    # 同一 prompt 长度下可能混着 V0 与 V1：优先渲染 v1（P1 四格都在 V1 上跑），
+    # 没有 v1 才退回出现最多的那一版。混着渲染会得到「三格 V1 + 一格 V0」的废表
+    counts: Dict[str, int] = {}
+    for k in fam_all:
+        counts[k[1]] = counts.get(k[1], 0) + 1
+    pick = "v1" if "v1" in counts else max(counts, key=lambda x: counts[x])
+    fam = {k: v for k, v in fam_all.items() if k[1] == pick}
     if len(fam) == 1:
         p, meta, rows = next(iter(fam.values()))
         return _one_table(p, meta, rows), f"已用 {p.name}"
 
     # 四格对比：按 (cache, graph) 固定 A/B/C/D 顺序，缺哪格就少一列
     order = [("off", "off", "A"), ("on", "off", "B"), ("off", "on", "C"), ("on", "on", "D")]
-    cols = [(t, c, g, fam[(pl, c, g)]) for c, g, t in order if (pl, c, g) in fam]
+    cols = [(t, c, g, fam[(pl, pick, c, g)]) for c, g, t in order
+            if (pl, pick, c, g) in fam]
     head = ("| concurrency | "
             + " | ".join(f"{t} cache {c} / graph {g}" for t, c, g, _ in cols) + " |")
     sep = "|---" * (len(cols) + 1) + "|"
