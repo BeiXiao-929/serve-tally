@@ -1,39 +1,36 @@
-# ServeTally 服务统计：在线服务并发与瓶颈迁移
+# ServeTally 服务统计：LLM 在线推理并发剖析与瓶颈定位
 
 | | |
 |---|---|
-| **这是什么** | 在单张 8 GB 卡上测清 prefill 和 decode 各被什么卡住，以及 batch 加大后瓶颈几点换人 |
-| **现在到哪一步** | P0 跑通（账算得对、引擎参数逐个核对过、工具能跑）；**本仓库当前交付 = KV 预算 + 启动命令 + 结果 schema，吞吐数据要等 P1**，服务还没起过 |
-| **最值得看的数字** | KV 预算：8 GiB 卡上 Qwen3-0.6B 可容 **47,579 token**（规划 35,684） |
-| **怎么复现** | `make p0`（不需要 GPU 服务）→ `make budget`（纯 CPU） |
+| **这是什么** | 面向 vLLM / SGLang 的在线推理性能剖析与压测套件：通过 KV 容量建模、2×2 正交消融、FP8 KV 量化对照与流式并发压测，定位 prefill/decode 瓶颈与调度饱和点 |
+| **当前状态** | **P0–P2 已在 vLLM 0.8.5（Qwen3-0.6B，锁定 SM 1890 MHz）实测完成**：跑通 2×2 正交对照（Prefix Caching × CUDA Graph）、FP8 vs BF16 KV 对比及 `prompt×batch` 矩阵扫描 |
+| **核心实测结果** | ① Cache 降 TTFT **68%**、Graph 降 TPOT **65%**、叠加 **−81% / −66%**（有效带宽 `59.1→185.5 GB/s`）；② FP8 KV 并发翻倍、峰值吞吐 **+81%**；③ 吞吐在 `batch=8` 饱和，TTFT 暴涨根因是 `max_num_seqs` 排队而非 KV 耗尽 |
+| **怎么复现** | `make p0`（纯 CPU 自检）→ `make plots && make fill`（读 CSV 绘图回填）→ `make load PROD=1`（需服务） |
 
-姊妹仓库：[decode-tally](https://github.com/BeiXiao-929/decode-tally) 讲单算子为什么快、快多少；
-[train-tally](https://github.com/BeiXiao-929/train-tally) 讲显存、通信和 MFU 怎么算准。
-这里补系统级：服务真跑起来后，并发加上去，瓶颈怎么移动。
+姊妹仓库：[decode-tally](https://github.com/BeiXiao-929/decode-tally) 专注算子级访存/发射归因与 CUDA Graph 兼容；
+[train-tally](https://github.com/BeiXiao-929/train-tally) 负责训练侧显存、通信与 MFU 理论建模。
+本仓库补齐**推理服务系统级剖析**：并发上去后，瓶颈如何从带宽受限迁移到调度排队。
 
-先把算法、口径和测不到时的退路定下来，再花卡时——数字晚一点无所谓，口径错了整轮都得重来。
+先确定容量口径、开关契约与测量退路再压测——确保每条并发曲线都在同频、同配置下可比。
 
-## 这个仓库要回答的三个问题
+## 这个仓库回答的三个问题
 
-1. 这台机器上 decode 被什么卡住。用算术强度和 ridge 的判据，加反推的有效带宽；算力利用率拿不到就写拿不到。
-2. batch 变大时瓶颈在哪一点换人。先算拐点再测，对不上就说明还有第三个因素——KV 碎片、调度空转或 attention 的 O(b²)。
-3. decode-tally 测到的「省 84.5% 发射」，到真实引擎里还剩多少。这是三个仓库能对上数的唯一一条线。
+1. **Prefill 与 Decode 各自被什么卡住**：用 2×2 正交对照剥离 Prefix Caching 与 CUDA Graph 的独立收益，结合 L3 有效带宽反推验证 decode 带宽利用率变化。
+2. **并发增大后瓶颈在哪一点迁移**：结合 KV 容量预算与 `prompt × batch` 矩阵，区分「显存打满」与「`max_num_seqs` 调度排队」两类饱和拐点。
+3. **FP8 KV Cache 在小卡上的真实盈亏边界**：量化对比 bf16 与 fp8 KV 在低/中/高并发下的吞吐、TPOT 及引擎执行路径（V1 自动降级 V0 切换 XFormers）的变化。
 
 ---
 
-## 当前交付 / 待真机
+## 实验进展与核心发现
 
-**已经有的（本机可验证，不需要 GPU 服务）**：仓库骨架、环境指纹、KV 预算、smi 能力探测、
-单请求冒烟、并发压测器与矩阵扫描器、指标探测、引擎参数核对；110 个纯 CPU 测试 + 一个假 SSE 服务的端到端自检。
-`make p0` 一条命令跑完，产物落在 `results/`。
+**已完成（116 个纯 CPU 单元测试 + vLLM 0.8.5 实机 P0/P1/P2 数据，产物在 `results/`）**：
+* **P0（环境指纹、参数核对与容量预算）**：已完成 `env` / `probe` / `flags` 核对；8 GiB 卡上 Qwen3-0.6B KV 每 token 112 KiB（bf16），`util=0.85` 时可容 47,579 token（规划 35,684）。
+* **P1（2×2 正交消融，1890 MHz 同频）**：见 [docs/P1_PROGRESS.md](docs/P1_PROGRESS.md) 与下方 `AUTO:load` 表——Prefix Caching 独立降 TTFT 67.9%（111.5→35.8 ms），CUDA Graph 独立降 TPOT 65.2%（31.6→11.0 ms），叠加达 −80.9% / −66.1%，聚合有效带宽从 59.1 提至 185.5 GB/s（峰值 68%）。
+* **P1 扩展（FP8 vs BF16 KV 量化，同跑 V0/XFormers）**：单 token KV 112→56 KiB（KV 池精确 2.000×），低并发（c=1/4）TPOT 降 14%，中并发（c=8）因反量化开销吞吐略降 3%（242.6 vs 250.5 tok/s），突破 bf16 并发上限后在 c=16 达到 **464.8 tok/s（+81%）**；另定位到 vLLM 0.8.5 V1 暂不支持 fp8 KV 并会自动降级到 V0 的行为。
+* **P2（`prompt × batch` 饱和点矩阵）**：见下方 `AUTO:matrix` 表——吞吐在 `batch=8`（225.4–238.7 tok/s）基本饱和；继续加压后 TTFT 从 145 ms 飙升至 2290+ ms，根因是服务端 `max_num_seqs` 排队而非 KV 显存耗尽（128 token 档仅占预算 11%）。
 
-**还等的（8 GB 卡 + 一个能起服务的环境）**：
-
-| 阶段 | 一条命令 | 完成标准 |
-|---|---|---|
-| P1 | `make load CONC=1,2,4,8`，按 2×2 各跑一遍（`PROD=0` / `CACHE=on GRAPH=off` / `CACHE=off GRAPH=on` / `PROD=1`），`cold` 与 `shared` 两种负载各一轮 | 每条并发曲线都进 `results/loadsum_*.csv`，四套配置分开留档；`cache_hit_rate` 有数 |
-| P2 | `make matrix PROD=1` | 网格里每格都有 `ok / oom / rejected / skipped_budget / conn`，没有空缺 |
-| P3 | 回填 README | 与 decode-tally 的 135 GB/s、train-tally 的 MFU 账本对得上，对不上的部分写明原因 |
+**后续待补实验（需多卡/大显存或精度评测环境）**：
+* **P3 精度与混合负载**：用 `lm-eval` 补测 FP8 KV Cache 的生成质量/PPL 代价；补充长短请求混部下的 Chunked Prefill（`max_num_batched_tokens`）对 TTFT/TPOT P99 权衡曲线。
 
 ---
 
@@ -255,7 +252,7 @@ L2 只用来佐证——若 L3 算出「带宽 45%」而 `utilization.memory` �
 | 仓库 | 算式 | 分母 | 本机值 |
 |---|---|---|---|
 | [decode-tally](https://github.com/BeiXiao-929/decode-tally) | 权重字节 ÷ TPOT | 单请求单 token 时间 | 135 GB/s |
-| serve-tally（本仓库） | tok/s × (权重/B + ctx·KV) | 聚合吞吐折算到秒 | 待 P1 的 `eff_bw_gbps` |
+| serve-tally（本仓库） | tok/s × (权重/B + ctx·KV) | 聚合吞吐折算到秒 | **59.1 → 185.5 GB/s**（c=8 生产配置） |
 | [train-tally](https://github.com/BeiXiao-929/train-tally) | 通信字节 ÷ 通信时间 | 单次集合通信链路时间 | ≈ 11 GB/s（PCIe） |
 
 引用其中任何一个都必须带分母，否则三个数会被当成同一个指标。
@@ -374,8 +371,7 @@ serve-tally/
 | [serving/flags.py](serving/flags.py) | 引擎参数的候选表与核对逻辑：每个开关写「为什么需要它」，改名时只改这一处 |
 | [engines.txt](engines.txt) | 锁定的引擎版本；改版本 = 改这里 + 重跑 `make check-flags` |
 
-## 参考
+## 参考引擎与文档
 
-- 课程主线：[datawhalechina/zero-to-sglang](https://github.com/datawhalechina/zero-to-sglang)（Part 0 部署 Qwen3-0.6B、Part II 手搓调度器、Part IV profiling）
-- 参考实现：[sgl-project/mini-sglang](https://github.com/sgl-project/mini-sglang)
-- 对照引擎（可选 P4）：[BoundlessWindMoon/minivllm](https://github.com/BoundlessWindMoon/minivllm)
+- [vLLM](https://github.com/vllm-project/vllm)（本仓库实测服务端 `v0.8.5`）
+- [SGLang](https://github.com/sgl-project/sglang)（`serving/flags.py` 兼容参数核对目标之一）
