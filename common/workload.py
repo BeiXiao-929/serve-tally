@@ -23,3 +23,36 @@ def make_shared_prompt(approx_tokens: int, shared_nonce: str, tail: str,
     """
     shared = UNIT * max(1, (int(approx_tokens) - int(tail_tokens)) // TOKENS_PER_UNIT)
     return f"[{shared_nonce}] {shared} <req id={tail}>"
+
+
+def make_mixed_workload(total: int, short_tokens: int = 128,
+                        long_tokens: int = 1536, long_ratio: float = 0.25,
+                        tag: str = "mix") -> list[dict]:
+    """构造长短请求混部负载，用于复现 prefill 抢占 decode 尾延迟并调优 chunked prefill。
+
+    按固定步长均匀交错长请求，避免全部长请求扎堆在队列头或队列尾。
+    """
+    n = max(1, int(total))
+    n_long = max(1, min(n, round(n * float(long_ratio)))) if float(long_ratio) > 0 else 0
+    long_indices = set()
+    if n_long > 0:
+        step = n / n_long
+        long_indices = {min(n - 1, int(i * step)) for i in range(n_long)}
+        # 若四舍五入碰撞，补齐到 n_long 个
+        idx = 0
+        while len(long_indices) < n_long and idx < n:
+            long_indices.add(idx)
+            idx += 1
+
+    items = []
+    for i in range(n):
+        is_long = i in long_indices
+        kind = "long" if is_long else "short"
+        ptoks = long_tokens if is_long else short_tokens
+        items.append({
+            "idx": i,
+            "kind": kind,
+            "prompt_tokens_approx": int(ptoks),
+            "prompt": make_prompt(ptoks, nonce=f"{tag}-{kind}-r{i}"),
+        })
+    return items

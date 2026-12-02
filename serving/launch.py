@@ -58,6 +58,7 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
                   dtype: str = "bfloat16",
                   cache: bool = False, graph: bool = False,
                   metrics: bool = True,
+                  max_batched_tokens: Optional[int] = None,
                   engine_help: str = "") -> List[str]:
     # 开关名拼错有两种下场，坏的是第二种：引擎静默忽略
     # 你以为在测基线，其实测的是生产配置，整轮数据作废且看不出来
@@ -88,6 +89,9 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
             _put(cmd, f("graph_off"))
         else:
             _put_capture_limit(cmd, engine, engine_help, str(max_seqs))
+        if max_batched_tokens is not None:
+            _put(cmd, flags.resolve_optional(engine, "chunked_prefill", engine_help),
+                 str(max_batched_tokens))
         if metrics:
             _put(cmd, f("metrics"))
         return cmd
@@ -109,6 +113,10 @@ def build_command(engine: str, model_path: str, model_name: str, port: int,
         else:
             _put_capture_limit(cmd, engine, engine_help,
                                " ".join(str(x) for x in _ladder(max_seqs)))
+        if max_batched_tokens is not None:
+            _put(cmd, flags.resolve_optional(engine, "chunked_prefill", engine_help))
+            _put(cmd, flags.resolve_optional(engine, "max_batched_tokens", engine_help),
+                 str(max_batched_tokens))
         return cmd
     raise SystemExit(f"未知引擎 {engine}（可选 sglang / vllm）")
 
@@ -141,6 +149,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                     help="CUDA Graph：off=基线，on=生产配置")
     ap.add_argument("--metrics", choices=["on", "off"], default="on",
                     help="暴露 /metrics（sglang 加 --enable-metrics；vllm 默认就开）")
+    ap.add_argument("--max-batched-tokens", type=int, default=None,
+                    help="可选：分块 prefill 单步 token 上限（vllm --max-num-batched-tokens / sglang --chunked-prefill-size）")
     ap.add_argument("--run", action="store_true", help="真正启动（默认只打印）")
     args = ap.parse_args(argv)
 
@@ -199,6 +209,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         cmd = build_command(engine, model_path, args.model_name, args.port,
                             args.ctx, args.max_seqs, args.util, args.dtype,
                             cache=cache, graph=graph, metrics=metrics,
+                            max_batched_tokens=args.max_batched_tokens,
                             engine_help=engine_help)
     except flags.FlagMissing as exc:
         print(str(exc), file=sys.stderr)

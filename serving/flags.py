@@ -70,6 +70,28 @@ SPEC: Dict[str, Dict[str, object]] = {
     },
 }
 
+# 可选调度扩展开关：仅在用户显式启用 chunked prefill 调优时使用，不影响默认 check() 契约
+SCHED_FLAGS: Dict[str, Dict[str, List[str]]] = {
+    "sglang": {"chunked_prefill": ["--chunked-prefill-size"]},
+    "vllm": {
+        "chunked_prefill": ["--enable-chunked-prefill"],
+        "max_batched_tokens": ["--max-num-batched-tokens"],
+    },
+}
+
+
+def resolve_optional(engine: str, key: str, help_out: str = "") -> str:
+    """按候选表解析可选扩展开关；未提供 help_out 时返回首位候选名。"""
+    cands = SCHED_FLAGS.get(engine, {}).get(key, [])
+    if not cands:
+        raise KeyError(f"{engine} 没有可选开关 {key}")
+    if not help_out:
+        return cands[0]
+    for c in cands:
+        if token_in(c, help_out):
+            return c
+    raise FlagMissing(f"[ERROR] {engine} 的 {key}：候选 {cands} 未在 --help 中找到")
+
 _FLAG_TOKEN = re.compile(r"--[a-zA-Z][a-zA-Z0-9-]*")
 
 
