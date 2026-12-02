@@ -1,0 +1,50 @@
+{"id": "code_1", "prompt": "Write a Python function `binary_search(arr, target)` that returns the index or -1, followed by a one-line complexity note."}
+{"id": "code_2", "prompt": "Write a CUDA function that detects shared-memory bank conflicts for a given access stride, returning the conflict degree."}
+{"id": "code_3", "prompt": "Implement a minimal LRU cache class with get/put in O(1), and state what data structures are required."}
+{"id": "code_4", "prompt": "Write a Python function that computes how many KV cache blocks are needed for a list of sequence lengths given block size 16."}
+{"id": "code_5", "prompt": "Write a Python function that walks a paged block table and returns the physical block ids for a logical token range."}
+{"id": "code_6", "prompt": "Implement a numerically stable softmax for a 1-D list of floats, and explain why subtracting the max matters."}
+{"id": "code_7", "prompt": "Sketch ring all-reduce in pseudocode: reduce-scatter then all-gather, with each rank's buffer sizes."}
+{"id": "code_8", "prompt": "Write a Python function that computes roofline performance given peak FLOPS, bandwidth, and arithmetic intensity."}
+{"id": "code_9", "prompt": "Implement a function that copies a 2-D submatrix from a larger matrix given strides, and note the access pattern."}
+{"id": "code_10", "prompt": "Write a Python context manager that times CUDA events around a block of code and prints elapsed milliseconds."}
+{"id": "math_1", "prompt": "Solve step by step: with 272 GB/s bandwidth and 2.3 GB of weights read per token, what is the minimum TPOT in milliseconds?"}
+{"id": "math_2", "prompt": "A model has 28 layers, 8 KV heads, head dimension 128, bf16 KV. Compute the KV cache bytes per token, showing each factor."}
+{"id": "math_3", "prompt": "What is the arithmetic intensity of a decode step that does 2 FLOP per parameter and reads the whole weight matrix?"}
+{"id": "math_4", "prompt": "Given 2.6 GiB of KV budget and 1152 tokens per request, how many concurrent requests fit? Show the division."}
+{"id": "math_5", "prompt": "For a 7B model with 14 GB gradients on 4 GPUs, how much data does one all-reduce move under ring algorithm?"}
+{"id": "math_6", "prompt": "Compute per-GPU memory for 7B training under ZeRO-1 with 4 GPUs, given 14 GB params, 56 GB optimizer, 14 GB grads."}
+{"id": "math_7", "prompt": "If a kernel achieves 4400 GFLOPS on hardware with 11.6 TFLOPS FP32 peak, what is the MFU percentage?"}
+{"id": "math_8", "prompt": "With 60 percent shared prefix across 8 requests, how much prefill compute is saved by prefix caching?"}
+{"id": "math_9", "prompt": "Find the ridge point of a GPU with 11.6 TFLOPS and 272 GB/s, and state the unit."}
+{"id": "math_10", "prompt": "If KV cache shrinks from 112 KiB to 56 KiB per token, what is the new maximum concurrency for 2048 tokens?"}
+{"id": "fact_1", "prompt": "Summarize the difference between CUDA Runtime API cudaLaunchKernel and Driver API cuLaunchKernel in three sentences."}
+{"id": "fact_2", "prompt": "Explain the difference between multi-query and grouped-query attention, including the memory impact."}
+{"id": "fact_3", "prompt": "What problem does PagedAttention solve, and how does its block table work?"}
+{"id": "fact_4", "prompt": "Explain how CUDA Graph capture and replay eliminate kernel launch overhead."}
+{"id": "fact_5", "prompt": "What does chunked prefill do, and what is its main tradeoff?"}
+{"id": "fact_6", "prompt": "Define occupancy for a CUDA kernel and list the four factors that limit it."}
+{"id": "fact_7", "prompt": "Explain how shared-memory bank conflicts arise and one standard way to avoid them."}
+{"id": "fact_8", "prompt": "What does cp.async do, and why does it require at least 16-byte loads to be effective?"}
+{"id": "fact_9", "prompt": "Explain speculative decoding: the mechanism, the win condition, and the cost."}
+{"id": "fact_10", "prompt": "Compare ZeRO stage 1, 2, and 3 in terms of what is sharded and the communication overhead."}
+{"id": "sys_1", "prompt": "Explain why autoregressive decoding is memory-bandwidth bound at batch size 1, and how continuous batching shifts the bottleneck."}
+{"id": "sys_2", "prompt": "Why is prefill compute-bound while decode is memory-bound, using arithmetic intensity?"}
+{"id": "sys_3", "prompt": "Why does a longer prompt raise TTFT even when the GPU is not saturated?"}
+{"id": "sys_4", "prompt": "Explain how max_num_seqs limits throughput independently of KV cache capacity."}
+{"id": "sys_5", "prompt": "Why is CUDA Graph especially effective for decode but less so for prefill?"}
+{"id": "sys_6", "prompt": "Why does FP8 KV cache reduce accuracy, and why are smaller models more sensitive to it?"}
+{"id": "sys_7", "prompt": "What is the cost of prefix caching besides the saved prefill compute?"}
+{"id": "sys_8", "prompt": "Why is Nsight Compute unavailable under WSL2, and what can be used instead?"}
+{"id": "sys_9", "prompt": "Explain why increasing batch size eventually stops improving throughput."}
+{"id": "sys_10", "prompt": "What is goodput and why is it more useful than raw throughput for serving?"}
+{"id": "summary_1", "prompt": "Summarize the vLLM V1 architecture: API server, EngineCore, and Worker responsibilities."}
+{"id": "summary_2", "prompt": "Summarize how to design an ablation that separates TTFT gains from TPOT gains."}
+{"id": "summary_3", "prompt": "Summarize the roofline model and how to use it to classify a kernel as compute or memory bound."}
+{"id": "summary_4", "prompt": "Summarize the KV cache budget model: inputs, formula, and the safety factor."}
+{"id": "summary_5", "prompt": "Summarize the optimization path from naive GEMM to a tiled, double-buffered version."}
+{"id": "summary_6", "prompt": "Summarize the tradeoffs of FP8 KV cache: memory, throughput, and output drift."}
+{"id": "summary_7", "prompt": "Summarize how nsys API counters attribute fusion gains to launch reduction versus memory savings."}
+{"id": "summary_8", "prompt": "Summarize the five common failure modes of CUDA Graph capture in PyTorch."}
+{"id": "summary_9", "prompt": "Summarize how to design SLO thresholds for TTFT and TPOT from user experience."}
+{"id": "summary_10", "prompt": "Summarize what to measure before claiming a kernel is faster than cuBLAS."}

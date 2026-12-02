@@ -26,6 +26,7 @@ results/*.tmp
 # FILL_REPORT.md 是 make fill 的产物：提交它会让「这份报告对应哪次数据」需要人工维护
 results/FILL_REPORT.md
 results/*.json
+!results/kv_qual_*.json
 results/**/*.tmp
 
 # ---------- profiler / trace 原始报告（体积大且含机器指纹，不入库）----------
